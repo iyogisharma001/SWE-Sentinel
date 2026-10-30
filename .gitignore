@@ -1,6 +1,7 @@
 .env
 .sentinel-work/
 evals/results/
+results/
 __pycache__/
 *.py[cod]
 .pytest_cache/

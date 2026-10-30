@@ -1,20 +1,21 @@
-"""Model comparison harness: evaluate test synthesis against known base/head pairs."""
+"""Run local base/head fixtures through SWE-Sentinel and write a compact evaluation report."""
+
 import argparse
 import csv
 import difflib
 import json
-import statistics
 import time
-from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
-from sentinel.agents import AgentEngine
-from sentinel.analysis import parse_context
 from sentinel.config import get_settings
-from sentinel.sandbox import DockerSandbox
+from sentinel.workflow import SentinelWorkflow
 
 ROOT = Path(__file__).resolve().parents[1]
+RESULT_FIELDS = [
+    "case", "tests_generated", "REGRESSION", "CONTROL", "BAD", "duration_seconds", "tokens", "notes",
+]
 
 
 def _write_source(root: Path, relative: str, content: str) -> None:
@@ -23,85 +24,93 @@ def _write_source(root: Path, relative: str, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
-def evaluate_model(model: str, cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def evaluate_case(case: dict[str, Any], model: str, case_number: int) -> dict[str, Any]:
     settings = get_settings().model_copy(update={"llm_model": model})
-    if not settings.openai_api_key:
-        raise RuntimeError("Set OPENAI_API_KEY (and optional OPENAI_BASE_URL) before model evaluation")
-    agent = AgentEngine(settings)
-    sandbox = DockerSandbox(settings)
-    rows = []
-    for case in cases:
-        before_prompt, before_completion = agent.prompt_tokens, agent.completion_tokens
-        before_cost = agent.estimated_cost_usd
-        started = time.perf_counter()
-        case_dir = ROOT / ".sentinel-work" / "eval" / model.replace("/", "_") / case["id"]
-        base_dir, head_dir = case_dir / "base", case_dir / "head"
-        base_dir.mkdir(parents=True, exist_ok=True)
-        head_dir.mkdir(parents=True, exist_ok=True)
-        _write_source(base_dir, case["path"], case["base"])
-        _write_source(head_dir, case["path"], case["head"])
-        diff = "\n".join(difflib.unified_diff(case["base"].splitlines(), case["head"].splitlines(),
-                                                fromfile=f"a/{case['path']}", tofile=f"b/{case['path']}", lineterm=""))
-        context = parse_context(head_dir, [case["path"]])
-        tests = agent.synthesize_tests(context, diff, case["requirement"])
-        test_files = [test.model_dump() for test in tests]
-        base_code = head_code = 126
-        base_error = head_error = ""
-        try:
-            if not test_files:
-                raise RuntimeError("No tests generated")
-            base_result = sandbox.run(base_dir, test_files)
-            base_code, base_error = base_result["exit_code"], base_result["output"][-2000:]
-            head_result = sandbox.run(head_dir, test_files)
-            head_code, head_error = head_result["exit_code"], head_result["output"][-2000:]
-        except Exception as exc:
-            base_error = head_error = str(exc)
-        rows.append({"model": model, "case": case["id"], "tests_generated": len(tests),
-                     "head_pass": head_code == 0, "base_failed": base_code != 0,
-                     "regression_detected": base_code != 0 and head_code == 0,
-                     "base_exit": base_code, "head_exit": head_code,
-                     "prompt_tokens": agent.prompt_tokens - before_prompt, "completion_tokens": agent.completion_tokens - before_completion,
-                     "estimated_cost_usd": (agent.estimated_cost_usd - before_cost) if agent.estimated_cost_usd is not None and before_cost is not None else None,
-                     "duration_seconds": round(time.perf_counter() - started, 3),
-                     "failure_category": "none" if head_code == 0 else ("no_tests_generated" if not tests else "test_or_sandbox_failure"),
-                     "head_output": head_error, "base_output": base_error})
-    return rows
+    workflow = SentinelWorkflow(settings)
+    started = time.perf_counter()
+    try:
+        with TemporaryDirectory(prefix="sentinel-eval-") as directory:
+            root = Path(directory)
+            base_dir, head_dir = root / "base", root / "head"
+            _write_source(base_dir, case["path"], case["base"])
+            _write_source(head_dir, case["path"], case["head"])
+            diff = "\n".join(difflib.unified_diff(
+                case["base"].splitlines(), case["head"].splitlines(),
+                fromfile=f"a/{case['path']}", tofile=f"b/{case['path']}", lineterm="",
+            ))
+            result = workflow.run("local", "fixture", case_number, case["id"], diff, head_dir,
+                                  base_dir=base_dir, requirements=case["requirement"])
+        counts = {name: sum(item.classification == name for item in result.test_evidence)
+                  for name in ("REGRESSION", "CONTROL", "BAD")}
+        elapsed = round(time.perf_counter() - started, 3)
+        return {
+            "case": case["id"], "kind": case.get("kind", "local_fixture"),
+            "tests_generated": len(result.tests), **counts,
+            "duration_seconds": elapsed,
+            "tokens": result.prompt_tokens + result.completion_tokens,
+            "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens,
+            "failure_category": result.failure_category,
+            "notes": result.summary,
+        }
+    except Exception as exc:
+        return {
+            "case": case["id"], "kind": case.get("kind", "local_fixture"),
+            "tests_generated": 0, "REGRESSION": 0, "CONTROL": 0, "BAD": 0,
+            "duration_seconds": round(time.perf_counter() - started, 3), "tokens": 0,
+            "prompt_tokens": 0, "completion_tokens": 0, "failure_category": "evaluation_error",
+            "notes": f"Evaluation error: {exc}",
+        }
 
 
-def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    count = len(rows)
-    known_costs = [row["estimated_cost_usd"] for row in rows if row["estimated_cost_usd"] is not None]
-    return {"cases": count, "tests_generated": sum(row["tests_generated"] > 0 for row in rows),
-            "head_pass_rate": round(sum(row["head_pass"] for row in rows) / max(1, count), 3),
-            "base_failure_rate": round(sum(row["base_failed"] for row in rows) / max(1, count), 3),
-            "regression_detection_rate": round(sum(row["regression_detected"] for row in rows) / max(1, count), 3),
-            "median_seconds": round(statistics.median(row["duration_seconds"] for row in rows), 3) if rows else 0,
-            "total_estimated_cost_usd": round(sum(known_costs), 6) if known_costs else None,
-            "total_prompt_tokens": sum(row["prompt_tokens"] for row in rows),
-            "total_completion_tokens": sum(row["completion_tokens"] for row in rows)}
+def render_markdown(rows: list[dict[str, Any]], model: str) -> str:
+    lines = [f"# SWE-Sentinel evaluation: `{model}`", "",
+             "| Case | Tests generated | REGRESSION | CONTROL | BAD | Duration (s) | Tokens | Notes |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"]
+    for row in rows:
+        notes = str(row["notes"]).replace("|", "\\|").replace("\n", " ")
+        lines.append(f"| {row['case']} | {row['tests_generated']} | {row['REGRESSION']} | {row['CONTROL']} | "
+                     f"{row['BAD']} | {row['duration_seconds']} | {row['tokens']} | {notes} |")
+    lines += ["", "## Metric definitions", "",
+              "- **Tests generated:** number of generated test artifacts returned for the case.",
+              "- **REGRESSION:** generated test fails on base and passes on head; the only category counted as evidence.",
+              "- **CONTROL:** generated test passes on both base and head; it does not demonstrate a behavior change.",
+              "- **BAD:** generated test fails on head, cannot import/collect, or hits a sandbox error/timeout.",
+              "- **Duration:** measured wall time for the local analysis, including model and sandbox work.",
+              "- **Tokens:** prompt plus completion tokens reported by the configured model API; zero means usage was not returned or the run failed.",
+              "- **Notes:** workflow summary; inspect the JSON report for full per-test evidence and outputs."]
+    return "\n".join(lines) + "\n"
+
+
+def write_results(rows: list[dict[str, Any]], model: str, output_dir: Path) -> tuple[Path, Path, Path]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    csv_path, markdown_path, json_path = (output_dir / "results.csv", output_dir / "results.md", output_dir / "results.json")
+    with csv_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=RESULT_FIELDS)
+        writer.writeheader()
+        writer.writerows({key: row.get(key, "") for key in RESULT_FIELDS} for row in rows)
+    markdown_path.write_text(render_markdown(rows, model), encoding="utf-8")
+    json_path.write_text(json.dumps({"model": model, "runs": rows}, indent=2), encoding="utf-8")
+    return csv_path, markdown_path, json_path
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--models", required=True, help="Comma-separated model IDs, evaluated with the same provider endpoint")
+    parser.add_argument("--models", help="Comma-separated model IDs; defaults to LLM_MODEL from settings")
     parser.add_argument("--cases", type=Path, default=ROOT / "evals" / "cases.json")
-    parser.add_argument("--output", type=Path, default=ROOT / "evals" / "results")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "results")
     args = parser.parse_args()
     cases = json.loads(args.cases.read_text(encoding="utf-8"))
-    args.output.mkdir(parents=True, exist_ok=True)
-    all_rows, summary = [], {}
-    for model in (item.strip() for item in args.models.split(",") if item.strip()):
-        rows = evaluate_model(model, cases)
+    settings = get_settings()
+    models = [item.strip() for item in args.models.split(",") if item.strip()] if args.models else [settings.llm_model]
+    all_rows = []
+    for model in models:
+        rows = [evaluate_case(case, model, index) for index, case in enumerate(cases, start=1)]
+        csv_path, markdown_path, json_path = write_results(rows, model, args.output_dir)
         all_rows.extend(rows)
-        summary[model] = summarize(rows)
-        print(f"{model}: {json.dumps(summary[model], sort_keys=True)}")
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    (args.output / f"{stamp}.json").write_text(json.dumps({"summary": summary, "runs": all_rows}, indent=2), encoding="utf-8")
-    if all_rows:
-        with (args.output / f"{stamp}.csv").open("w", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=list(all_rows[0]))
-            writer.writeheader()
-            writer.writerows(all_rows)
+        print(f"{model}: {len(rows)} fixture cases")
+        print(f"CSV: {csv_path.resolve()}")
+        print(f"Markdown: {markdown_path.resolve()}")
+        print(f"JSON: {json_path.resolve()}")
 
 
 if __name__ == "__main__":

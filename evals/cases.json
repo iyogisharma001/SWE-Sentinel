@@ -1,23 +1,42 @@
 [
   {
-    "id": "divide-by-zero",
+    "id": "divide-by-zero-fix",
+    "kind": "simple_bug_fix",
     "path": "calculator.py",
-    "requirement": "divide(a, b) returns the quotient for a nonzero divisor and raises ValueError with a clear explanation when b is zero.",
+    "requirement": "divide(a, b) returns the quotient for a nonzero divisor and raises ValueError when b is zero.",
     "base": "def divide(a, b):\n    return a / b\n",
     "head": "def divide(a, b):\n    if b == 0:\n        raise ValueError('divisor must not be zero')\n    return a / b\n"
   },
   {
-    "id": "empty-auth-subject",
+    "id": "empty-auth-subject-fix",
+    "kind": "simple_bug_fix",
     "path": "claims.py",
-    "requirement": "subject(payload) returns a non-empty trimmed subject string and rejects absent, blank, or non-string values with ValueError.",
+    "requirement": "subject(payload) returns a non-empty trimmed subject string and raises ValueError for absent, blank, or non-string values.",
     "base": "def subject(payload):\n    return payload['sub'].strip()\n",
     "head": "def subject(payload):\n    value = payload.get('sub')\n    if not isinstance(value, str) or not value.strip():\n        raise ValueError('subject is required')\n    return value.strip()\n"
   },
   {
-    "id": "negative-pagination-limit",
-    "path": "pagination.py",
-    "requirement": "page(rows, limit) returns at most limit rows; negative limits are rejected with ValueError.",
-    "base": "def page(rows, limit):\n    return rows[:limit]\n",
-    "head": "def page(rows, limit):\n    if limit < 0:\n        raise ValueError('limit must be non-negative')\n    return rows[:limit]\n"
+    "id": "incomplete-trim-fix",
+    "kind": "incomplete_fix",
+    "path": "names.py",
+    "requirement": "normalize_name(value) trims leading and trailing whitespace and returns lowercase text.",
+    "base": "def normalize_name(value):\n    return value\n",
+    "head": "def normalize_name(value):\n    return value.strip()\n"
+  },
+  {
+    "id": "price-calculation-refactor",
+    "kind": "refactor_no_behavior_change",
+    "path": "pricing.py",
+    "requirement": "discounted_price(price, percent) returns price after subtracting the percentage discount; preserve existing behavior.",
+    "base": "def discounted_price(price, percent):\n    discount = price * percent / 100\n    return price - discount\n",
+    "head": "def discounted_price(price, percent):\n    return price * (1 - percent / 100)\n"
+  },
+  {
+    "id": "comment-only-no-regression",
+    "kind": "no_regression_expected",
+    "path": "labels.py",
+    "requirement": "The comment changed only. Keep label(value) behavior unchanged and do not report a regression for this change.",
+    "base": "def label(value):\n    return str(value).strip()\n",
+    "head": "def label(value):\n    return str(value).strip()  # Keep the display label tidy.\n"
   }
 ]
