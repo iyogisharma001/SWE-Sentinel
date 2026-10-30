@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     redis_url: str = ""
     otel_exporter_otlp_endpoint: str = ""
     sandbox_runtime: str = ""
+    sandbox_source_mode: str = "bind"
     work_dir: str = ".sentinel-work"
     allowed_test_commands: str = "python -m pytest -q,npm test -- --runInBand"
 

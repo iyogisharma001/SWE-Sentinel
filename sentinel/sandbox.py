@@ -4,6 +4,8 @@ import os
 import shutil
 import tarfile
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -97,6 +99,7 @@ class DockerSandbox:
                 "read_only": source_mode == "bind",
                 "tmpfs": {"/tmp": "rw,noexec,nosuid,size=256m"},
                 "working_dir": "/workspace",
+                "user": "10001:10001",
                 "mem_limit": "1g",
                 "nano_cpus": 1_000_000_000,
                 "pids_limit": 128,
@@ -119,8 +122,23 @@ class DockerSandbox:
                             bundle.add(item, arcname=item.name, filter=self._archive_filter)
                     if not container.put_archive("/workspace", archive.getvalue()):
                         raise SandboxError("Could not transfer source into the isolated sandbox")
-                code, output = container.exec_run(command, stdout=True, stderr=True, user="10001:10001",
-                                                  workdir="/workspace", environment={"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider"})
+                executor = ThreadPoolExecutor(max_workers=1)
+                execution = executor.submit(
+                    container.exec_run, command, stdout=True, stderr=True, user="10001:10001",
+                    workdir="/workspace", environment={"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider"},
+                )
+                try:
+                    code, output = execution.result(timeout=self.settings.sandbox_timeout_seconds)
+                except FutureTimeoutError:
+                    container.kill()
+                    try:
+                        execution.result(timeout=5)
+                    except Exception:
+                        pass
+                    return {"exit_code": 124, "output": f"Sandbox timed out after {self.settings.sandbox_timeout_seconds}s",
+                            "command": command, "image_id": image_id}
+                finally:
+                    executor.shutdown(wait=False, cancel_futures=True)
                 if isinstance(output, tuple):
                     output = b"".join(part or b"" for part in output)
                 return {"exit_code": code, "output": output.decode("utf-8", "replace")[-30_000:], "command": command, "image_id": image_id}

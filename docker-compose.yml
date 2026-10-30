@@ -17,6 +17,7 @@ services:
       LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
       MODEL_PRICING_PER_MILLION: ${MODEL_PRICING_PER_MILLION:-}
       SANDBOX_IMAGE: swe-sentinel-sandbox:latest
+      SANDBOX_SOURCE_MODE: archive
       SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
       DATABASE_URL: postgresql+psycopg://sentinel:${DB_PASSWORD:?set DB_PASSWORD}@db:5432/sentinel
