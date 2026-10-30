@@ -1,0 +1,46 @@
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class Finding(BaseModel):
+    severity: Literal["critical", "high", "medium", "low", "info"] = "info"
+    title: str
+    detail: str
+    file: str | None = None
+    line: int | None = None
+
+
+class GeneratedTest(BaseModel):
+    path: str
+    content: str
+    rationale: str
+
+
+class CandidatePatch(BaseModel):
+    path: str
+    diff: str
+    rationale: str
+
+
+class AnalysisResult(BaseModel):
+    status: Literal["passed", "failed", "needs_review", "error"]
+    repository: str
+    pull_number: int
+    summary: str
+    findings: list[Finding] = Field(default_factory=list)
+    tests: list[GeneratedTest] = Field(default_factory=list)
+    patch: CandidatePatch | None = None
+    attempts: int = 0
+    test_output: str = ""
+    check_run_id: int | None = None
+    failure_category: str = "none"
+    model: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    estimated_cost_usd: float | None = None
+    duration_seconds: float = 0.0
+    sandbox_image: str = ""
+    base_test_exit_code: int | None = None
+    test_delta_detected: bool | None = None
+

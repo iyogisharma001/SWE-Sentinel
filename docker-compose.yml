@@ -1,0 +1,91 @@
+services:
+  sentinel:
+    build:
+      context: .
+      dockerfile: Dockerfile.app
+    image: swe-sentinel:app
+    command: ["python", "-m", "sentinel"]
+    ports:
+      - "8000:8000"
+    environment: &app-env
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?set GITHUB_WEBHOOK_SECRET}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      MODEL_PRICING_PER_MILLION: ${MODEL_PRICING_PER_MILLION:-}
+      SANDBOX_IMAGE: swe-sentinel-sandbox:latest
+      SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+      DATABASE_URL: postgresql+psycopg://sentinel:${DB_PASSWORD:?set DB_PASSWORD}@db:5432/sentinel
+      REDIS_URL: redis://redis:6379/0
+      ENABLE_SARIF_UPLOAD: ${ENABLE_SARIF_UPLOAD:-false}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    image: swe-sentinel:app
+    command: ["celery", "-A", "sentinel.queue:celery_app", "worker", "--loglevel=INFO", "--concurrency=2"]
+    environment: *app-env
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      sentinel:
+        condition: service_started
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: sentinel
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      POSTGRES_DB: sentinel
+    volumes:
+      - sentinel-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sentinel -d sentinel"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - sentinel-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    profiles: ["observability"]
+    ports:
+      - "16686:16686"
+      - "4318:4318"
+
+  sandbox-image:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: swe-sentinel-sandbox:latest
+    profiles: ["build-sandbox"]
+
+volumes:
+  sentinel-db:
+  sentinel-redis:

@@ -1,0 +1,23 @@
+[
+  {
+    "id": "divide-by-zero",
+    "path": "calculator.py",
+    "requirement": "divide(a, b) returns the quotient for a nonzero divisor and raises ValueError with a clear explanation when b is zero.",
+    "base": "def divide(a, b):\n    return a / b\n",
+    "head": "def divide(a, b):\n    if b == 0:\n        raise ValueError('divisor must not be zero')\n    return a / b\n"
+  },
+  {
+    "id": "empty-auth-subject",
+    "path": "claims.py",
+    "requirement": "subject(payload) returns a non-empty trimmed subject string and rejects absent, blank, or non-string values with ValueError.",
+    "base": "def subject(payload):\n    return payload['sub'].strip()\n",
+    "head": "def subject(payload):\n    value = payload.get('sub')\n    if not isinstance(value, str) or not value.strip():\n        raise ValueError('subject is required')\n    return value.strip()\n"
+  },
+  {
+    "id": "negative-pagination-limit",
+    "path": "pagination.py",
+    "requirement": "page(rows, limit) returns at most limit rows; negative limits are rejected with ValueError.",
+    "base": "def page(rows, limit):\n    return rows[:limit]\n",
+    "head": "def page(rows, limit):\n    if limit < 0:\n        raise ValueError('limit must be non-negative')\n    return rows[:limit]\n"
+  }
+]

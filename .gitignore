@@ -1,0 +1,11 @@
+.env
+.sentinel-work/
+evals/results/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.coverage
+*.egg-info/
+.ruff_cache/
+
