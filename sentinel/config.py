@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     sandbox_image: str = "swe-sentinel-sandbox:latest"
     sandbox_timeout_seconds: int = 90
     enable_sarif_upload: bool = False
+    enable_github_writes: bool = False
     max_repair_attempts: int = 3
     max_archive_bytes: int = 50_000_000
     database_url: str = "sqlite:///./.sentinel-work/sentinel.db"

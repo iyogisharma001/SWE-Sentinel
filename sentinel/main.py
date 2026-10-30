@@ -1,6 +1,7 @@
 import hashlib
 import html
 import logging
+import re
 import secrets
 import tempfile
 import time
@@ -36,6 +37,16 @@ from sentinel.workflow import SentinelWorkflow, report_markdown
 settings = get_settings()
 WEB_HOME = Path(__file__).resolve().parent.parent / "web" / "index.html"
 log = logging.getLogger("swe_sentinel")
+
+
+def redact_secrets(message: str) -> str:
+    """Remove configured credentials and common token formats before logging errors."""
+    for secret in (settings.github_token, settings.github_webhook_secret, settings.openai_api_key,
+                   settings.github_app_private_key):
+        if secret:
+            message = message.replace(secret, "[REDACTED]")
+    message = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._~+/-]+", r"\1[REDACTED]", message)
+    return re.sub(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b", "[REDACTED]", message)
 
 
 @asynccontextmanager
@@ -89,7 +100,8 @@ def _run_pull_request(owner: str, repo: str, number: int, sha: str, base_sha: st
     try:
         if job_id:
             update_job(job_id, "running")
-        check_id = gh.create_check(owner, repo, sha)
+        if settings.enable_github_writes:
+            check_id = gh.create_check(owner, repo, sha)
         if job_id:
             update_job(job_id, "running", check_run_id=check_id)
         diff = gh.get_diff(owner, repo, number)
@@ -103,31 +115,33 @@ def _run_pull_request(owner: str, repo: str, number: int, sha: str, base_sha: st
                                                    base_dir=base_source if base_sha else None, requirements=requirements)
             result.check_run_id = check_id
             review_url = ""
-            if result.patch:
+            if result.patch and settings.enable_github_writes:
                 token = secrets.token_urlsafe(32)
                 if job_id:
                     save_review(token, job_id, result.patch.model_dump())
                 review_url = f"{settings.public_base_url.rstrip('/')}/reviews/{token}"
             body = report_markdown(result, review_url)
-            gh.comment(owner, repo, number, body)
-            conclusion = {"passed": "success", "failed": "failure", "needs_review": "neutral", "error": "failure"}[result.status]
-            gh.finish_check(owner, repo, check_id, conclusion, result.status.replace("_", " ").title(), result.summary,
-                            findings_to_check_annotations(result))
-            if settings.enable_sarif_upload:
+            if settings.enable_github_writes:
+                gh.comment(owner, repo, number, body)
+                conclusion = {"passed": "success", "failed": "failure", "needs_review": "neutral", "error": "failure"}[result.status]
+                gh.finish_check(owner, repo, check_id, conclusion, result.status.replace("_", " ").title(), result.summary,
+                                findings_to_check_annotations(result))
+            if settings.enable_github_writes and settings.enable_sarif_upload:
                 try:
                     gh.upload_sarif(owner, repo, sha, f"refs/pull/{number}/head", findings_to_sarif(result))
-                except GitHubError:
-                    log.exception("SARIF upload failed for %s#%s", owner + "/" + repo, number)
+                except GitHubError as exc:
+                    log.error("SARIF upload failed for %s#%s: %s", owner + "/" + repo, number, redact_secrets(str(exc)))
             if job_id:
                 update_job(job_id, result.status, result.model_dump(mode="json"), check_id, result.failure_category)
     except Exception as exc:
         summary = f"SWE-Sentinel could not finish this analysis: {exc}"
         if job_id:
             update_job(job_id, "error", {"error": summary}, check_id, "analysis_error")
-        log.exception("Analysis failed for %s/%s#%s", owner, repo, number)
+        log.error("Analysis failed for %s/%s#%s: %s", owner, repo, number, redact_secrets(str(exc)))
         try:
-            gh.finish_check(owner, repo, check_id, "failure", "Analysis error", summary)
-            gh.comment(owner, repo, number, f"## SWE-Sentinel analysis error\n\n{summary}")
+            if settings.enable_github_writes:
+                gh.finish_check(owner, repo, check_id, "failure", "Analysis error", summary)
+                gh.comment(owner, repo, number, f"## SWE-Sentinel analysis error\n\n{summary}")
         except Exception:
             pass
 
@@ -140,6 +154,8 @@ async def github_webhook(request: Request, background: BackgroundTasks) -> dict[
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
     event_name = request.headers.get("X-GitHub-Event")
     if event_name == "check_run":
+        if not settings.enable_github_writes:
+            return {"status": "ignored", "reason": "GitHub writes are disabled"}
         try:
             payload = await request.json()
             if payload.get("action") != "requested_action":
@@ -221,6 +237,8 @@ def mark_review_used_for_job(job_id: str, applied_sha: str = "") -> None:
 
 @app.get("/reviews/{token}", response_class=HTMLResponse)
 def review_page(token: str) -> str:
+    if not settings.enable_github_writes:
+        raise HTTPException(status_code=404, detail="GitHub review actions are disabled")
     record = get_review(token)
     if not record:
         raise HTTPException(status_code=404, detail="Review link is missing, expired, or already used")
@@ -233,6 +251,8 @@ def review_page(token: str) -> str:
 
 @app.post("/reviews/{token}", response_class=HTMLResponse)
 async def submit_review(token: str, request: Request) -> HTMLResponse:
+    if not settings.enable_github_writes:
+        raise HTTPException(status_code=404, detail="GitHub review actions are disabled")
     record = get_review(token)
     if not record:
         raise HTTPException(status_code=404, detail="Review link is missing, expired, or already used")
