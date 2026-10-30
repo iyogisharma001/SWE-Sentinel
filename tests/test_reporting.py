@@ -39,6 +39,8 @@ def test_report_shows_suite_separately_and_only_regressions_as_evidence():
     assert "Existing project suite" in text
     assert "Base exit" in text and "REGRESSION" in text
     assert "1 REGRESSION" in text
+    assert "### Summary" in text and "### Risk notes" in text
+    assert "### Limitations" in text
 
 
 def test_generated_test_classification_marks_errors_bad():

@@ -218,10 +218,13 @@ class SentinelWorkflow:
 
 
 def report_markdown(result: AnalysisResult, review_url: str = "") -> str:
-    lines = ["## SWE-Sentinel analysis", "", f"**Status:** `{result.status}`", "", result.summary, "", "### Impact assessment"]
+    lines = ["## SWE-Sentinel analysis", "", f"**Status:** `{result.status}`", "", "### Summary", "", result.summary,
+             "", "### Risk notes"]
     for item in result.findings:
         where = f" ({item.file}:{item.line})" if item.file else ""
         lines.append(f"- **{item.severity.upper()} — {item.title}**{where}: {item.detail}")
+    if not result.findings:
+        lines.append("- No risk findings were returned by the analysis.")
     lines += ["", "### Generated tests"]
     lines.extend([f"- `{test.path}` — {test.rationale}" for test in result.tests] or ["- No tests could be synthesized."])
     lines += ["", "### Existing project suite", "", f"Exit code: `{result.existing_suite_exit_code}`"]
@@ -242,6 +245,12 @@ def report_markdown(result: AnalysisResult, review_url: str = "") -> str:
         lines += ["", "### Candidate patch (human review required)", "", result.patch.rationale, "", "```diff", result.patch.diff[:10_000], "```"]
         if review_url:
             lines += ["", f"[Review patch and record a decision]({review_url})"]
+    lines += ["", "### Limitations", "",
+              "- Synthesized tests sample the behavior described by the diff and requirements; passing tests do not prove the change correct.",
+              "- A REGRESSION classification means this test failed on the selected base revision and passed on the tested head revision.",
+              "- Tree-sitter context is limited to supported Python, JavaScript, and TypeScript syntax and changed-file slices.",
+              "- The sandbox uses Docker controls configured by the host; it is not a substitute for a dedicated hardened VM.",
+              "- Target-project dependencies are not installed dynamically, so unsupported dependency setups can produce BAD tests."]
     lines += ["", "_SWE-Sentinel does not merge changes automatically._"]
     return "\n".join(lines)
 
