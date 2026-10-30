@@ -1,3 +1,4 @@
+import logging
 import subprocess
 import time
 from pathlib import Path
@@ -11,6 +12,8 @@ from sentinel.config import Settings
 from sentinel.models import AnalysisResult, TestEvidence
 from sentinel.observability import tracer
 from sentinel.sandbox import DockerSandbox
+
+log = logging.getLogger("swe_sentinel.workflow")
 
 
 class WorkflowState(TypedDict, total=False):
@@ -58,7 +61,7 @@ class SentinelWorkflow:
         graph.add_edge("analyst", "synthesize_tests")
         graph.add_edge("synthesize_tests", "run_sandbox")
         graph.add_conditional_edges("run_sandbox", self._after_run, {"repair": "propose_patch", "baseline": "verify_baseline", "finish": "finish"})
-        graph.add_edge("propose_patch", "run_sandbox")
+        graph.add_conditional_edges("propose_patch", self._after_patch, {"retry": "run_sandbox", "finish": "finish"})
         graph.add_edge("verify_baseline", "finish")
         graph.add_edge("finish", END)
         return graph.compile()
@@ -116,6 +119,10 @@ class SentinelWorkflow:
             return "finish"
         return "repair"
 
+    @staticmethod
+    def _after_patch(state: WorkflowState) -> str:
+        return "retry" if state.get("patch") else "finish"
+
     def _verify_baseline(self, state: WorkflowState) -> dict[str, Any]:
         try:
             evidence = []
@@ -140,9 +147,15 @@ class SentinelWorkflow:
             return {"base_exit_code": 125, "delta_detected": False, "failure_category": "baseline_unavailable", "output": state.get("output", "") + f"\n\n[BASELINE ERROR] {exc}"}
 
     def _patch(self, state: WorkflowState) -> dict[str, Any]:
+        attempt = state.get("attempts", 0) + 1
+        limit = max(0, min(3, self.settings.max_repair_attempts))
+        if attempt > limit:
+            log.warning("Repair limit reached for %s#%s (%s/%s)", state.get("repo"), state.get("number"), limit, limit)
+            return {"patch": None}
+        log.info("Repair attempt %s/%s for %s#%s", attempt, limit, state.get("repo"), state.get("number"))
         candidate = self.agents.propose_patch(state["context"], state["diff"], state.get("output", ""))
         if not candidate:
-            return {"attempts": max(0, min(3, self.settings.max_repair_attempts)), "patch": None}
+            return {"attempts": attempt, "patch": None}
         allowed = {item["path"] for item in state.get("context", {}).get("files", [])}
         patch_paths = []
         for line in candidate.diff.splitlines():
@@ -153,21 +166,21 @@ class SentinelWorkflow:
                 raw = raw[2:] if raw.startswith(("a/", "b/")) else raw
                 patch_paths.append(raw)
         if not patch_paths or any(path not in allowed for path in patch_paths):
-            return {"attempts": state.get("attempts", 0) + 1, "output": "Candidate patch targeted a file outside the changed source files and was rejected.", "patch": None}
+            return {"attempts": attempt, "output": "Candidate patch targeted a file outside the changed source files and was rejected.", "patch": None}
         if any(path.startswith(".github/") or "tests" in Path(path).parts or Path(path).name.startswith("test_") for path in patch_paths):
-            return {"attempts": state.get("attempts", 0) + 1, "output": "Candidate patch targeted tests or CI configuration and was rejected.", "patch": None}
+            return {"attempts": attempt, "output": "Candidate patch targeted tests or CI configuration and was rejected.", "patch": None}
         root = Path(state["root"])
         patch_file = root / ".sentinel-candidate.patch"
         patch_file.write_text(candidate.diff, encoding="utf-8")
         try:
             applied = subprocess.run(["git", "apply", "--check", str(patch_file)], cwd=root, capture_output=True, text=True, timeout=10)
             if applied.returncode:
-                return {"attempts": state.get("attempts", 0) + 1, "output": f"Patch did not apply cleanly: {applied.stderr}", "patch": None}
+                return {"attempts": attempt, "output": f"Patch did not apply cleanly: {applied.stderr}", "patch": None}
             subprocess.run(["git", "apply", str(patch_file)], cwd=root, check=True, capture_output=True, text=True, timeout=10)
             patch_file.unlink(missing_ok=True)
         except (OSError, subprocess.SubprocessError) as exc:
-            return {"attempts": state.get("attempts", 0) + 1, "output": f"Patch application failed: {exc}", "patch": None}
-        return {"attempts": state.get("attempts", 0) + 1, "patch": candidate}
+            return {"attempts": attempt, "output": f"Patch application failed: {exc}", "patch": None}
+        return {"attempts": attempt, "patch": candidate}
 
     def _finish(self, state: WorkflowState) -> dict[str, Any]:
         if state.get("exit_code") == 0 and state.get("patch"):
@@ -191,7 +204,7 @@ class SentinelWorkflow:
         return AnalysisResult(status=status, repository=f"{owner}/{repo}", pull_number=number, summary=summary,
                               findings=state.get("findings", []), tests=state.get("tests", []), patch=state.get("patch"),
                               attempts=state.get("attempts", 0), test_output=state.get("output", ""),
-                              failure_category=state.get("failure_category", "none"), model=self.settings.llm_model if self.settings.openai_api_key else "deterministic-fallback",
+                              failure_category=(self.agents.failure_category if state.get("failure_category", "none") == "none" else state["failure_category"]), model=self.settings.llm_model if self.settings.openai_api_key else "deterministic-fallback",
                               prompt_tokens=self.agents.prompt_tokens, completion_tokens=self.agents.completion_tokens,
                               estimated_cost_usd=self.agents.estimated_cost_usd if self.settings.openai_api_key else None,
                               duration_seconds=round(time.perf_counter() - started, 3), sandbox_image=state.get("sandbox_image_id", self.settings.sandbox_image),

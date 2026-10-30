@@ -32,6 +32,12 @@ class CandidatePatch(BaseModel):
     rationale: str
 
 
+class AgentArtifacts(BaseModel):
+    findings: list[Finding] = Field(default_factory=list)
+    tests: list[GeneratedTest] = Field(default_factory=list)
+    patch: CandidatePatch | None = None
+
+
 class AnalysisResult(BaseModel):
     status: Literal["passed", "failed", "needs_review", "error"]
     repository: str
