@@ -17,6 +17,15 @@ class GeneratedTest(BaseModel):
     rationale: str
 
 
+class TestEvidence(BaseModel):
+    test_index: int
+    path: str
+    rationale: str
+    base_exit_code: int | None = None
+    head_exit_code: int | None = None
+    classification: Literal["REGRESSION", "CONTROL", "BAD", "UNVERIFIED"] = "UNVERIFIED"
+
+
 class CandidatePatch(BaseModel):
     path: str
     diff: str
@@ -43,4 +52,10 @@ class AnalysisResult(BaseModel):
     sandbox_image: str = ""
     base_test_exit_code: int | None = None
     test_delta_detected: bool | None = None
+    existing_suite_exit_code: int | None = None
+    existing_suite_output: str = ""
+    test_evidence: list[TestEvidence] = Field(default_factory=list)
+    regression_count: int = 0
+    control_count: int = 0
+    bad_test_count: int = 0
 

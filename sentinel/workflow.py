@@ -8,7 +8,7 @@ from langgraph.graph import END, START, StateGraph
 from sentinel.agents import AgentEngine
 from sentinel.analysis import changed_paths_from_diff, deterministic_findings, parse_context
 from sentinel.config import Settings
-from sentinel.models import AnalysisResult
+from sentinel.models import AnalysisResult, TestEvidence
 from sentinel.observability import tracer
 from sentinel.sandbox import DockerSandbox
 
@@ -34,6 +34,10 @@ class WorkflowState(TypedDict, total=False):
     delta_detected: bool
     failure_category: str
     sandbox_image_id: str
+    existing_suite_exit_code: int
+    existing_suite_output: str
+    head_test_results: list[dict[str, Any]]
+    test_evidence: list[dict[str, Any]]
 
 
 class SentinelWorkflow:
@@ -69,18 +73,37 @@ class SentinelWorkflow:
 
     def _synthesize_tests(self, state: WorkflowState) -> dict[str, Any]:
         tests = self.agents.synthesize_tests(state["context"], state["diff"], state.get("requirements", ""))
+        generated_path = f"tests/test_sentinel_generated_{state['number']}.py"
+        tests = [item.model_copy(update={"path": generated_path}) for item in tests]
         return {"tests": tests}
 
     def _run(self, state: WorkflowState) -> dict[str, Any]:
-        if not state.get("tests"):
-            return {"exit_code": 126, "output": "No executable regression tests were generated.", "failure_category": "no_tests_generated"}
         try:
+            # Run the project's existing suite without adding any generated files.
+            suite = self.sandbox.run(Path(state["root"]), [])
+            if not state.get("tests"):
+                return {"exit_code": 126, "output": "No executable regression tests were generated.",
+                        "failure_category": "no_tests_generated", "existing_suite_exit_code": suite["exit_code"],
+                        "existing_suite_output": suite.get("output", "")}
+            head_test_results = []
+            generated_output = []
+            for index, test in enumerate(state["tests"], start=1):
+                result = self.sandbox.run(Path(state["root"]), [test.model_dump()], test_target=test.path)
+                head_test_results.append({"test_index": index, "head_exit_code": result["exit_code"],
+                                          "output": result.get("output", "")})
+                generated_output.append(f"[GENERATED TEST {index}] exit={result['exit_code']}\n{result.get('output', '')}")
+            failed = any(item["head_exit_code"] != 0 for item in head_test_results)
+            code = 1 if failed else 0
             with tracer("sentinel.workflow").start_as_current_span("sandbox.head") as span:
-                result = self.sandbox.run(Path(state["root"]), [item.model_dump() for item in state.get("tests", [])])
-                span.set_attribute("sandbox.exit_code", result["exit_code"])
-            failure = "none" if result["exit_code"] == 0 else ("sandbox_timeout" if result["exit_code"] == 124 else "generated_tests_failed")
-            return {"exit_code": result["exit_code"], "output": f"$ {' '.join(result.get('command', []))}\n{result['output']}",
-                    "failure_category": failure, "sandbox_image_id": result.get("image_id", self.settings.sandbox_image)}
+                span.set_attribute("sandbox.exit_code", code)
+                span.set_attribute("sandbox.existing_suite_exit_code", suite["exit_code"])
+            failure = "none" if code == 0 else "generated_tests_failed"
+            output = (f"[EXISTING SUITE] exit={suite['exit_code']}\n{suite.get('output', '')}\n\n" +
+                      "\n\n".join(generated_output))
+            return {"exit_code": code, "output": output, "failure_category": failure,
+                    "sandbox_image_id": suite.get("image_id", self.settings.sandbox_image),
+                    "existing_suite_exit_code": suite["exit_code"], "existing_suite_output": suite.get("output", ""),
+                    "head_test_results": head_test_results}
         except Exception as exc:
             return {"exit_code": 125, "output": str(exc), "failure_category": "sandbox_unavailable"}
 
@@ -95,14 +118,24 @@ class SentinelWorkflow:
 
     def _verify_baseline(self, state: WorkflowState) -> dict[str, Any]:
         try:
-            with tracer("sentinel.workflow").start_as_current_span("sandbox.base") as span:
-                result = self.sandbox.run(Path(state["base_root"]), [item.model_dump() for item in state.get("tests", [])])
-                span.set_attribute("sandbox.exit_code", result["exit_code"])
-            detected = result["exit_code"] != 0
+            evidence = []
+            base_outputs = []
+            for index, test in enumerate(state.get("tests", []), start=1):
+                base = self.sandbox.run(Path(state["base_root"]), [test.model_dump()], test_target=test.path)
+                head = state.get("head_test_results", [])[index - 1]
+                base_code, head_code = base["exit_code"], head["head_exit_code"]
+                trace = f"{base.get('output', '')}\n{head.get('output', '')}"
+                classification = classify_generated_test(base_code, head_code, trace)
+                evidence.append(TestEvidence(test_index=index, path=test.path, rationale=test.rationale,
+                                             base_exit_code=base_code, head_exit_code=head_code,
+                                             classification=classification).model_dump())
+                base_outputs.append(f"[BASE TEST {index}] exit={base_code}\n{base.get('output', '')}")
+            regression_count = sum(item["classification"] == "REGRESSION" for item in evidence)
+            detected = regression_count > 0
             failure = "none" if detected else "test_not_discriminative"
-            output = state.get("output", "") + f"\n\n[BASE SHA] exit={result['exit_code']}\n{result['output']}"
-            return {"base_exit_code": result["exit_code"], "delta_detected": detected, "failure_category": failure,
-                    "output": output, "sandbox_image_id": result.get("image_id", self.settings.sandbox_image)}
+            output = state.get("output", "") + "\n\n" + "\n\n".join(base_outputs)
+            return {"base_exit_code": 1 if detected else 0, "delta_detected": detected, "failure_category": failure,
+                    "output": output, "test_evidence": evidence}
         except Exception as exc:
             return {"base_exit_code": 125, "delta_detected": False, "failure_category": "baseline_unavailable", "output": state.get("output", "") + f"\n\n[BASELINE ERROR] {exc}"}
 
@@ -162,7 +195,13 @@ class SentinelWorkflow:
                               prompt_tokens=self.agents.prompt_tokens, completion_tokens=self.agents.completion_tokens,
                               estimated_cost_usd=self.agents.estimated_cost_usd if self.settings.openai_api_key else None,
                               duration_seconds=round(time.perf_counter() - started, 3), sandbox_image=state.get("sandbox_image_id", self.settings.sandbox_image),
-                              base_test_exit_code=state.get("base_exit_code"), test_delta_detected=state.get("delta_detected"))
+                              base_test_exit_code=state.get("base_exit_code"), test_delta_detected=state.get("delta_detected"),
+                              existing_suite_exit_code=state.get("existing_suite_exit_code"),
+                              existing_suite_output=state.get("existing_suite_output", ""),
+                              test_evidence=state.get("test_evidence", []),
+                              regression_count=sum(item.get("classification") == "REGRESSION" for item in state.get("test_evidence", [])),
+                              control_count=sum(item.get("classification") == "CONTROL" for item in state.get("test_evidence", [])),
+                              bad_test_count=sum(item.get("classification") == "BAD" for item in state.get("test_evidence", [])))
 
 
 def report_markdown(result: AnalysisResult, review_url: str = "") -> str:
@@ -172,6 +211,15 @@ def report_markdown(result: AnalysisResult, review_url: str = "") -> str:
         lines.append(f"- **{item.severity.upper()} — {item.title}**{where}: {item.detail}")
     lines += ["", "### Generated tests"]
     lines.extend([f"- `{test.path}` — {test.rationale}" for test in result.tests] or ["- No tests could be synthesized."])
+    lines += ["", "### Existing project suite", "", f"Exit code: `{result.existing_suite_exit_code}`"]
+    if result.existing_suite_output:
+        lines += ["", "```text", result.existing_suite_output[-4_000:], "```"]
+    lines += ["", "### Generated test evidence", "", "Only REGRESSION tests count as evidence.", "",
+              "| Test | Base exit | Head exit | Classification |", "| --- | ---: | ---: | --- |"]
+    lines.extend([f"| {item.test_index}: `{item.path}` | {item.base_exit_code} | {item.head_exit_code} | **{item.classification}** |"
+                  for item in result.test_evidence] or ["| — | — | — | UNVERIFIED (no comparable tests) |"])
+    lines.append("")
+    lines.append(f"**Counts:** {result.regression_count} REGRESSION · {result.control_count} CONTROL · {result.bad_test_count} BAD")
     lines += ["", f"### Sandbox verification ({result.attempts} repair attempt(s))", "", "```text", result.test_output[-6_000:], "```"]
     cost = f" · **Estimated LLM cost:** ${result.estimated_cost_usd:.6f}" if result.estimated_cost_usd is not None else " · **Estimated LLM cost:** unavailable (configure model rates)"
     lines += ["", f"**Failure category:** `{result.failure_category}` · **Model:** `{result.model}` · **Elapsed:** {result.duration_seconds}s · **Tokens:** {result.prompt_tokens} in / {result.completion_tokens} out{cost}", f"**Sandbox image ID:** `{result.sandbox_image}`"]
@@ -183,4 +231,13 @@ def report_markdown(result: AnalysisResult, review_url: str = "") -> str:
             lines += ["", f"[Review patch and record a decision]({review_url})"]
     lines += ["", "_SWE-Sentinel does not merge changes automatically._"]
     return "\n".join(lines)
+
+
+def classify_generated_test(base_exit_code: int, head_exit_code: int, output: str = "") -> str:
+    """Classify one generated artifact using its base/head executions."""
+    error_markers = ("ImportError", "ModuleNotFoundError", "SyntaxError", "ERROR collecting", "Timeout")
+    if (any(marker in output for marker in error_markers) or base_exit_code in {124, 125, 126}
+            or head_exit_code in {124, 125, 126} or head_exit_code != 0):
+        return "BAD"
+    return "REGRESSION" if base_exit_code != 0 else "CONTROL"
 

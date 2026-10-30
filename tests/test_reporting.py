@@ -21,3 +21,31 @@ def test_report_cost_and_base_comparison_are_visible():
     text = report_markdown(result)
     assert "test distinguishes change: `True`" in text
     assert "test-model" in text
+
+
+def test_report_shows_suite_separately_and_only_regressions_as_evidence():
+    from sentinel.models import TestEvidence
+    from sentinel.workflow import report_markdown
+
+    result = AnalysisResult(
+        status="passed", repository="org/repo", pull_number=2, summary="pass",
+        existing_suite_exit_code=0, existing_suite_output="12 passed",
+        test_evidence=[TestEvidence(test_index=1, path="tests/test_sentinel_generated_2.py",
+                                    rationale="edge case", base_exit_code=1, head_exit_code=0,
+                                    classification="REGRESSION")],
+        regression_count=1,
+    )
+    text = report_markdown(result)
+    assert "Existing project suite" in text
+    assert "Base exit" in text and "REGRESSION" in text
+    assert "1 REGRESSION" in text
+
+
+def test_generated_test_classification_marks_errors_bad():
+    from sentinel.workflow import classify_generated_test
+
+    assert classify_generated_test(1, 0) == "REGRESSION"
+    assert classify_generated_test(0, 0) == "CONTROL"
+    assert classify_generated_test(1, 1) == "BAD"
+    assert classify_generated_test(124, 0) == "BAD"
+    assert classify_generated_test(1, 0, "ModuleNotFoundError") == "BAD"
