@@ -59,3 +59,49 @@ For each phase’s Ruff and pytest checks, the commands were `python -m ruff che
 - GitHub Actions was not run from this workspace. The configured workflow includes Ruff, pytest with coverage, and Docker image builds.
 
 No `.env` contents or credentials were added to the commits. Evaluation output directories are ignored by Git.
+
+## Follow-up — generated-test pre-flight and repair
+
+Updated after the original phases to address generated tests that failed on both revisions with `NameError: pytest is not defined`.
+
+| Files | What changed and why | How to see it |
+| --- | --- | --- |
+| `sentinel/test_harness.py`, `sentinel/workflow.py` | Added host-side AST parsing, Ruff F821 checks, local project-symbol resolution, deterministic missing-import fixes, and pre-flight validation before the first Docker run. Generated artifacts remain one file per test. | Run `python -m pytest tests/test_test_harness.py -q`; inspect “Harness fixes applied” in a PR report. |
+| `sentinel/models.py`, `sentinel/agents.py`, `sentinel/config.py`, `.env.example` | Added separate BAD_TEST_ERROR/BAD_ASSERTION outcomes, structured `imports`/`test_code` model output, temperature control, Ollama thinking control, and a bounded per-test repair loop that receives the traceback and test source. | Run `python -m pytest tests/test_agents.py tests/test_test_harness.py -q`; set `LLM_TEMPERATURE=0`, `LLM_THINKING=off`, `MAX_TEST_REPAIR_ATTEMPTS=2` in the local environment. |
+| `sentinel/workflow.py`, `sentinel/evaluate.py`, `tests/test_reporting.py`, `tests/test_evaluate.py`, `tests/test_agents.py`, `tests/test_test_harness.py` | Replaced generic report wording with counts and evidence-based summaries, including an explicit zero-evidence statement; split evaluation output into BAD_TEST_ERROR/BAD_ASSERTION; added mocked regressions for the reported missing-`pytest` output, model repair requests, and repair caps. | Run `python -m pytest tests/test_reporting.py tests/test_evaluate.py tests/test_agents.py tests/test_test_harness.py -q`. |
+| `README.md` | Documented the updated classifications, pre-flight, fixes, Ollama controls, and repair loop. | See “Windows and Ollama setup”, “Evaluation metrics”, and “Sandbox and repair behavior”. |
+
+### Real PR #1 reruns
+
+Ran the read-only CLI three times against `iyogisharma001/sentinel-demo` PR #1 using the configured local `qwen3.5:4b` model and Docker sandbox. Each run has a separate report folder under ignored `.sentinel-work/`.
+
+| Run | Generated | REGRESSION | CONTROL | BAD_TEST_ERROR | BAD_ASSERTION | Duration (seconds) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5 | 0 | 2 | 3 | 0 | 548.877 |
+| 2 | 5 | 0 | 2 | 3 | 0 | 622.099 |
+| 3 | 5 | 0 | 2 | 3 | 0 | 537.058 |
+
+All three reports explicitly state that 0 tests qualified as regression evidence. The harness applied its `pytest` import fix before sandbox execution. Each report logs two TEST-REPAIR attempts for each of the three affected tests. Repairs still resulted in base-side `ModuleNotFoundError` failures (`src.auth.token`, `src.auth.exceptions`, or `src.auth.errors`, depending on the run), while the tests passed on head. Those cases remain BAD_TEST_ERROR under the requested classification; the model repairs did not produce regression evidence. No GitHub writes were made.
+
+Exact commands used (PowerShell, repository root):
+
+```powershell
+.venv\Scripts\python.exe -m sentinel.analyze_pr --repo iyogisharma001/sentinel-demo --pr 1 --output-dir .sentinel-work/reports/pr1-final-run1-verified
+.venv\Scripts\python.exe -m sentinel.analyze_pr --repo iyogisharma001/sentinel-demo --pr 1 --output-dir .sentinel-work/reports/pr1-final-run2
+.venv\Scripts\python.exe -m sentinel.analyze_pr --repo iyogisharma001/sentinel-demo --pr 1 --output-dir .sentinel-work/reports/pr1-final-run3
+```
+
+Each folder contains the JSON and Markdown report named `iyogisharma001-sentinel-demo-pr-1-a503f55d493f`. Durations and counts above were read from each generated JSON report. Run 1 was repeated once while correcting the per-test attempt-count reporting; the table uses the corrected report.
+
+### Ollama thinking verification
+
+The local Ollama `/api/show` metadata for `qwen3.5:4b` advertised boolean thinking control. A request using `think:false` to `/v1/chat/completions` returned no final content and exhausted its token limit while reasoning was present. A request using `reasoning_effort: "none"` returned `OK`, had no reasoning field, and stopped normally. Sentinel therefore uses `reasoning_effort: "none"` for `LLM_THINKING=off`; this was verified through the installed OpenAI client against `http://localhost:11434/v1`.
+
+### Checks and remaining limits
+
+Final checks on Python 3.13.4: Ruff passed; pytest passed (45 tests in 13.17 seconds); total coverage was 61%. The real PR reruns did not produce a REGRESSION-classified test; this is a measured outcome, not a claim that the PR has no regression. The three repaired tests still fail on base with missing-module errors and remain BAD_TEST_ERROR. No `.env` contents or tokens were displayed, logged, or committed.
+
+```powershell
+.venv\Scripts\python.exe -m ruff check .
+.venv\Scripts\python.exe -m pytest --cov=sentinel --cov-report=term-missing
+```

@@ -39,18 +39,41 @@ def test_report_shows_suite_separately_and_only_regressions_as_evidence():
     assert "Existing project suite" in text
     assert "Base exit" in text and "REGRESSION" in text
     assert "1 REGRESSION" in text
-    assert "### Summary" in text and "### Risk notes" in text
+    assert "### Evidence summary" in text and "### Risk notes" not in text
     assert "### Limitations" in text
 
 
 def test_generated_test_classification_marks_errors_bad():
     from sentinel.workflow import classify_generated_test
 
-    assert classify_generated_test(1, 0) == "REGRESSION"
+    assert classify_generated_test(1, 0, "AssertionError: expected") == "REGRESSION"
     assert classify_generated_test(0, 0) == "CONTROL"
-    assert classify_generated_test(1, 1) == "BAD"
-    assert classify_generated_test(124, 0) == "BAD"
-    assert classify_generated_test(1, 0, "ModuleNotFoundError") == "BAD"
+    assert classify_generated_test(0, 1, "AssertionError: expected") == "BAD_ASSERTION"
+    assert classify_generated_test(124, 0) == "BAD_TEST_ERROR"
+    assert classify_generated_test(1, 0, "ModuleNotFoundError") == "BAD_TEST_ERROR"
+
+
+def test_report_says_zero_tests_qualified_as_evidence():
+    from sentinel.models import GeneratedTest, TestEvidence
+    from sentinel.workflow import report_markdown
+
+    result = AnalysisResult(
+        status="failed", repository="org/repo", pull_number=3,
+        summary="0 generated tests qualified as regression evidence. 0 CONTROL, 1 BAD_TEST_ERROR, and 0 BAD_ASSERTION.",
+        tests=[GeneratedTest(path="tests/test_sentinel_generated_3_1.py", rationale="bad import",
+                             harness_fixes_applied=["Added `import pytest` because the test references pytest without importing it."])],
+        test_evidence=[TestEvidence(test_index=1, path="tests/test_sentinel_generated_3_1.py", rationale="bad import",
+                                   classification="BAD_TEST_ERROR", harness_fixes_applied=[
+                                       "Added `import pytest` because the test references pytest without importing it."])],
+        bad_test_count=1, bad_test_error_count=1,
+    )
+
+    text = report_markdown(result)
+
+    assert "0 generated tests qualified as regression evidence." in text
+    assert "### Harness fixes applied" in text
+    assert text.count("Added `import pytest`") == 1
+    assert "0 REGRESSION · 0 CONTROL · 1 BAD_TEST_ERROR · 0 BAD_ASSERTION" in text
 
 
 def test_failed_head_test_is_still_classified_bad_against_base(monkeypatch, tmp_path):
@@ -62,14 +85,14 @@ def test_failed_head_test_is_still_classified_bad_against_base(monkeypatch, tmp_
     monkeypatch.setattr(workflow.sandbox, "run", lambda *args, **kwargs: {"exit_code": 0, "output": "1 passed"})
     test = GeneratedTest(path="tests/test_sentinel_generated_1.py", content="", rationale="edge")
     state = {
-        "base_root": str(tmp_path), "tests": [test], "head_test_results": [{"head_exit_code": 1, "output": "assertion failed"}],
+        "base_root": str(tmp_path), "tests": [test], "head_test_results": [{"head_exit_code": 1, "output": "AssertionError: assert 1 == 2"}],
         "exit_code": 1, "status": "failed", "test_evidence": [], "output": "head failed",
     }
 
     result = workflow._finish(state)
 
     assert result["status"] == "failed"
-    assert result["test_evidence"][0]["classification"] == "BAD"
+    assert result["test_evidence"][0]["classification"] == "BAD_ASSERTION"
     assert result["failure_category"] == "generated_tests_failed"
 
 
@@ -81,7 +104,7 @@ def test_original_head_and_base_are_compared_before_any_patch_retry(monkeypatch,
     workflow = SentinelWorkflow(Settings(_env_file=None))
     results = iter([
         {"exit_code": 0, "output": "existing suite passed"},
-        {"exit_code": 1, "output": "assertion failed"},
+        {"exit_code": 1, "output": "AssertionError: assert 1 == 2"},
         {"exit_code": 0, "output": "base test passed"},
     ])
     monkeypatch.setattr(workflow.sandbox, "run", lambda *args, **kwargs: next(results))
@@ -91,5 +114,5 @@ def test_original_head_and_base_are_compared_before_any_patch_retry(monkeypatch,
                              "tests": [test], "attempts": 0})
 
     assert updates["head_test_results"][0]["head_exit_code"] == 1
-    assert updates["test_evidence"][0]["classification"] == "BAD"
+    assert updates["test_evidence"][0]["classification"] == "BAD_ASSERTION"
     assert updates["delta_detected"] is False

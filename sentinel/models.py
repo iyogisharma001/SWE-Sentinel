@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class Finding(BaseModel):
@@ -13,8 +13,22 @@ class Finding(BaseModel):
 
 class GeneratedTest(BaseModel):
     path: str
-    content: str
     rationale: str
+    imports: list[str] = Field(default_factory=list)
+    test_code: str = ""
+    harness_fixes_applied: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_legacy_content(cls, value):
+        if isinstance(value, dict) and "content" in value and "test_code" not in value:
+            value = {**value, "test_code": value["content"]}
+            value.pop("content", None)
+        return value
+
+    @property
+    def content(self) -> str:
+        return "\n".join([*self.imports, self.test_code]).strip() + "\n"
 
 
 class TestEvidence(BaseModel):
@@ -23,13 +37,21 @@ class TestEvidence(BaseModel):
     rationale: str
     base_exit_code: int | None = None
     head_exit_code: int | None = None
-    classification: Literal["REGRESSION", "CONTROL", "BAD", "UNVERIFIED"] = "UNVERIFIED"
+    classification: Literal["REGRESSION", "CONTROL", "BAD_TEST_ERROR", "BAD_ASSERTION", "UNVERIFIED"] = "UNVERIFIED"
+    harness_fixes_applied: list[str] = Field(default_factory=list)
+    test_repair_attempts: int = 0
+    detail: str = ""
 
 
 class CandidatePatch(BaseModel):
     path: str
     diff: str
     rationale: str
+
+
+class CorrectedTest(BaseModel):
+    imports: list[str] = Field(default_factory=list)
+    test_code: str
 
 
 class AgentArtifacts(BaseModel):
@@ -64,4 +86,6 @@ class AnalysisResult(BaseModel):
     regression_count: int = 0
     control_count: int = 0
     bad_test_count: int = 0
+    bad_test_error_count: int = 0
+    bad_assertion_count: int = 0
 
