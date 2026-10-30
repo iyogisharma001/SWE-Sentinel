@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101714">
-  <title>SWE-Sentinel — PR assurance, on autopilot</title>
+  <title>SWE-Sentinel — pull request test verification</title>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
     :root{--bg:#101714;--panel:#18211d;--panel2:#1d2823;--line:#2b3931;--text:#eef4ed;--muted:#a2b0a6;--green:#b7f36b;--green2:#6ea53a;--amber:#e9bd74;--red:#f08b7b;--mono:'DM Mono',monospace;--sans:'DM Sans',sans-serif;--display:Manrope,sans-serif}
@@ -29,17 +29,17 @@
   <main class="shell" id="top">
     <section class="hero">
       <div>
-        <div class="eyebrow">Autonomous PR assurance</div>
-        <h1>Make every pull request <span class="highlight">prove its change.</span></h1>
-        <p class="hero-copy">SWE-Sentinel reads the diff, maps the code paths, writes regression tests, then runs them in a locked-down sandbox. Every suggested fix is verified before a human sees it.</p>
+        <div class="eyebrow">Pull request test assistant</div>
+        <h1>Build evidence for <span class="highlight">the changes you ship.</span></h1>
+        <p class="hero-copy">SWE-Sentinel reads changed code, proposes focused tests, and runs them in a network-disabled Docker sandbox. Reports show what passed on the base and head revisions so a developer can review the evidence.</p>
         <div class="hero-actions"><a class="btn btn-primary" href="#live">Explore a sample run <span aria-hidden="true">↘</span></a><a class="btn btn-quiet" href="#workflow">See how it works</a></div>
         <div class="micro-note"><span><b>01</b> inspect</span><span><b>02</b> synthesize</span><span><b>03</b> verify</span><span><b>04</b> review</span></div>
       </div>
-      <div class="terminal" aria-label="Sample pull request verification">
-        <div class="term-head"><div class="term-dots"><i></i><i></i><i></i></div><span>sentinel / pull-request #284</span><span>●&nbsp; RUN COMPLETE</span></div>
+      <div class="terminal" aria-label="Illustrative pull request report">
+        <div class="term-head"><div class="term-dots"><i></i><i></i><i></i></div><span>illustrative sample / not live</span><span>●&nbsp; PREVIEW</span></div>
         <div class="term-body"><div class="term-label">CHANGE INSPECTED</div><div class="term-title">Guard empty token claims</div><div class="term-meta">src/auth/token.py&nbsp; · &nbsp;3 files changed&nbsp; · &nbsp;+18 −4</div>
           <div class="diff"><div class="diffline ctx">@@ def validate_claims(payload):</div><div class="diffline del">−&nbsp; return payload["sub"].strip()</div><div class="diffline add">+&nbsp; subject = payload.get("sub")</div><div class="diffline add">+&nbsp; if not isinstance(subject, str) or not subject.strip():</div><div class="diffline add">+&nbsp;&nbsp;&nbsp;&nbsp; raise InvalidToken("subject is required")</div></div>
-          <div class="term-foot"><span>pytest · isolated · no network</span><span class="pass"><i class="dot"></i> 4 checks passed</span></div>
+          <div class="term-foot"><span>example only · sandbox is network-disabled</span><span class="pass">illustration</span></div>
         </div>
       </div>
     </section>
@@ -47,16 +47,16 @@
       <div class="metric"><div class="metric-label">Context engine</div><div class="metric-value">Tree-sitter <em>AST + call graph</em></div></div>
       <div class="metric"><div class="metric-label">Agent runtime</div><div class="metric-value">LangGraph <em>bounded loop</em></div></div>
       <div class="metric"><div class="metric-label">Verification</div><div class="metric-value">Docker <em>network off</em></div></div>
-      <div class="metric"><div class="metric-label">Merge policy</div><div class="metric-value">Human gate <em>always</em></div></div>
+        <div class="metric"><div class="metric-label">GitHub writes</div><div class="metric-value">Disabled <em>by default</em></div></div>
     </section>
     <section id="workflow">
-      <div class="section-head"><div><div class="section-kicker">From webhook to evidence</div><h2>One controlled path through the PR</h2></div><p>Each agent step writes structured state. Test results decide whether a candidate patch moves forward.</p></div>
+      <div class="section-head"><div><div class="section-kicker">From webhook to evidence</div><h2>A reviewable path through the PR</h2></div><p>Structured analysis and sandbox test results provide evidence for a developer to inspect.</p></div>
       <div class="pipeline">
         <article class="step"><div class="step-number">01 / INTAKE</div><div class="step-icon">↳</div><h3>PR webhook</h3><p>Verify GitHub signature and fetch the exact head diff.</p></article>
         <article class="step"><div class="step-number">02 / CONTEXT</div><div class="step-icon">⌘</div><h3>AST & call graph</h3><p>Tree-sitter extracts changed symbols, signatures and callers.</p></article>
         <article class="step active"><div class="step-number">03 / AGENTS</div><div class="step-icon">✳</div><h3>Inspect & synthesize</h3><p>LangGraph analysts return findings and focused regression tests.</p></article>
         <article class="step"><div class="step-number">04 / VERIFY</div><div class="step-icon">▣</div><h3>Sandbox & repair</h3><p>Run with no network and strict resource limits; retry at most 3×.</p></article>
-        <article class="step"><div class="step-number">05 / REPORT</div><div class="step-icon">✓</div><h3>Human review</h3><p>Publish check, logs and a verified patch for a deliberate decision.</p></article>
+        <article class="step"><div class="step-number">05 / REPORT</div><div class="step-icon">✓</div><h3>Human review</h3><p>GitHub comments and checks are off by default. When enabled, a person must approve any patch action.</p></article>
       </div>
     </section>
     <section class="workspace" id="live">
@@ -70,21 +70,21 @@
         </form>
       </div>
       <div class="card">
-        <div class="card-head"><h3>Analysis report</h3><span class="small-mono">SENTINEL CHECK</span></div>
+        <div class="card-head"><h3>Illustrative report</h3><span class="small-mono">STATIC SAMPLE</span></div>
         <div class="result">
           <div class="result-top"><div><div class="result-title" id="resultTitle">Waiting for a pull request</div><div class="result-id" id="resultId">no event received</div></div><span class="status-pill"><i class="dot" id="resultDot"></i><span id="resultStatus">IDLE</span></span></div>
           <div class="result-list">
-            <div class="result-item"><div class="result-icon">⌕</div><div class="result-copy"><strong>Impact assessment</strong><small>Auth token edge case identified</small></div><span class="tag amber">MEDIUM</span></div>
-            <div class="result-item"><div class="result-icon">＋</div><div class="result-copy"><strong>Regression test synthesized</strong><small>tests/test_token_claims.py</small></div><span class="tag">READY</span></div>
-            <div class="result-item"><div class="result-icon">✓</div><div class="result-copy"><strong>Docker verification</strong><small>Network disabled · resource capped</small></div><span class="tag">4 / 4</span></div>
+            <div class="result-item"><div class="result-icon">⌕</div><div class="result-copy"><strong>Example risk note</strong><small>Illustrative content, not a real analysis</small></div><span class="tag amber">SAMPLE</span></div>
+            <div class="result-item"><div class="result-icon">＋</div><div class="result-copy"><strong>Example generated test</strong><small>Actual test paths are PR-specific</small></div><span class="tag">SAMPLE</span></div>
+            <div class="result-item"><div class="result-icon">✓</div><div class="result-copy"><strong>Base/head evidence</strong><small>See a completed local report for real results</small></div><span class="tag">SAMPLE</span></div>
           </div>
-          <div class="log"><span class="ok">✓</span> AST context built&nbsp;&nbsp; <span class="ok">✓</span> regression test passed<br><span class="ok">✓</span> candidate patch verified&nbsp; <span class="ok">✓</span> waiting for reviewer</div>
+          <div class="log">This panel is a static mockup. It is not connected to a live analysis result.</div>
           <div class="demo-banner" id="apiBanner">API is not connected yet. Start the SWE-Sentinel service to receive real webhook events.</div>
         </div>
       </div>
     </section>
     <section class="human" id="review">
-      <div><div class="section-kicker">✳ &nbsp;Human in the loop</div><h2>A passing patch is a proposal, never a decision.</h2><p>Review the generated diff and its sandbox evidence. Accepting creates a commit on the PR branch. Sentinel never merges the pull request.</p></div>
+      <div><div class="section-kicker">✳ &nbsp;Human in the loop</div><h2>Test results support a human decision.</h2><p>GitHub writes are disabled by default. When enabled, reviewing a proposed patch requires an explicit human action; approval creates a commit on the PR branch. Sentinel does not merge pull requests.</p></div>
       <div class="review-preview"><div class="review-top"><span>candidate-patch.diff &nbsp; <span class="small-mono">verified against generated tests</span></span><div class="review-actions"><span class="mini-btn">Apply to branch</span><span class="mini-btn dim">Discard</span></div></div><div class="review-code">@@ src/auth/token.py<br><span style="color:#f08b7b">− return payload["sub"].strip()</span><br><b>+ if not subject or not subject.strip():</b><br><b>+ &nbsp;&nbsp;raise InvalidToken("subject is required")</b></div></div>
     </section>
   </main>

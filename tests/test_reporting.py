@@ -51,3 +51,45 @@ def test_generated_test_classification_marks_errors_bad():
     assert classify_generated_test(1, 1) == "BAD"
     assert classify_generated_test(124, 0) == "BAD"
     assert classify_generated_test(1, 0, "ModuleNotFoundError") == "BAD"
+
+
+def test_failed_head_test_is_still_classified_bad_against_base(monkeypatch, tmp_path):
+    from sentinel.config import Settings
+    from sentinel.models import GeneratedTest
+    from sentinel.workflow import SentinelWorkflow
+
+    workflow = SentinelWorkflow(Settings(_env_file=None))
+    monkeypatch.setattr(workflow.sandbox, "run", lambda *args, **kwargs: {"exit_code": 0, "output": "1 passed"})
+    test = GeneratedTest(path="tests/test_sentinel_generated_1.py", content="", rationale="edge")
+    state = {
+        "base_root": str(tmp_path), "tests": [test], "head_test_results": [{"head_exit_code": 1, "output": "assertion failed"}],
+        "exit_code": 1, "status": "failed", "test_evidence": [], "output": "head failed",
+    }
+
+    result = workflow._finish(state)
+
+    assert result["status"] == "failed"
+    assert result["test_evidence"][0]["classification"] == "BAD"
+    assert result["failure_category"] == "generated_tests_failed"
+
+
+def test_original_head_and_base_are_compared_before_any_patch_retry(monkeypatch, tmp_path):
+    from sentinel.config import Settings
+    from sentinel.models import GeneratedTest
+    from sentinel.workflow import SentinelWorkflow
+
+    workflow = SentinelWorkflow(Settings(_env_file=None))
+    results = iter([
+        {"exit_code": 0, "output": "existing suite passed"},
+        {"exit_code": 1, "output": "assertion failed"},
+        {"exit_code": 0, "output": "base test passed"},
+    ])
+    monkeypatch.setattr(workflow.sandbox, "run", lambda *args, **kwargs: next(results))
+    test = GeneratedTest(path="tests/test_sentinel_generated_1.py", content="", rationale="edge")
+
+    updates = workflow._run({"root": str(tmp_path), "base_root": str(tmp_path), "number": 1,
+                             "tests": [test], "attempts": 0})
+
+    assert updates["head_test_results"][0]["head_exit_code"] == 1
+    assert updates["test_evidence"][0]["classification"] == "BAD"
+    assert updates["delta_detected"] is False

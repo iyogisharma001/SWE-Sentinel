@@ -1,6 +1,6 @@
 # SWE-Sentinel claim audit
 
-This audit compares statements in `README.md` and `web/index.html` with the current implementation. “Implemented” means code exists; it does not imply that the behavior was exercised in this audit.
+This audit records the statements in `README.md` and `web/index.html` at Phase 0 (commit `6b4e529`) and compares them with the implementation at that point. “Implemented” means code exists; it does not imply that the behavior was exercised in this audit. Phase 7 rewrote the README and changed static landing-page copy based on these findings.
 
 ## README claims
 
@@ -18,6 +18,15 @@ This audit compares statements in `README.md` and `web/index.html` with the curr
 | Evaluation cases report head pass, base failure, regression detection, latency, tokens, estimated cost, and failure category. | `sentinel/evaluate.py`, `evals/cases.json` | Implemented as a harness; the requested five local fixture cases and per-test REGRESSION/CONTROL/BAD classification are NOT IMPLEMENTED yet. |
 | Tests are generated and compared on both base and head; passing-on-both tests are not regression evidence. | `sentinel/workflow.py` runs the generated set on head and then base. `sentinel/evaluate.py` computes case-level outcomes. | Partial: there is no per-generated-test classification/report, and generated test placement can collide with an existing test file. |
 | Install with the documented commands, run the dashboard, Docker Compose, and Jaeger setup. | `pyproject.toml`, `Dockerfile`, `docker-compose.yml`, `sentinel/main.py`, `web/index.html` | Configuration/code exists; each documented deployment path has not been run as part of this audit. |
+| Local development uses SQLite and FastAPI background tasks; Compose runs API, worker, PostgreSQL, and Redis; optional Jaeger receives OTLP traces. | `sentinel/config.py`, `sentinel/main.py`, `sentinel/database.py`, `sentinel/queue.py`, `sentinel/observability.py`, `docker-compose.yml` | Configuration and code paths exist. The Compose/Jaeger deployment was not exercised during the audit. |
+| The Docker socket host should be private and Docker socket access restricted. | `docker-compose.yml` mounts `/var/run/docker.sock`; no host firewall or socket authorization policy is enforced by Sentinel. | Operational guidance only; host isolation is NOT IMPLEMENTED by this repository. |
+| GitHub App permissions enable source reads, Checks, PR/issue comments, and optional branch patch commits. | `sentinel/github.py` implements archive/diff GETs, Check Run APIs, issue comments, SARIF upload, and `apply_verified_patch`. | API methods exist. GitHub permission grants are configured outside the code and are not verified by Sentinel. |
+| Installation tokens are short-lived; fine-grained tokens are supported for local development. | `sentinel/github.py`, `GitHubClient._installation_token`, and `GitHubClient.__init__` | Implemented in code; live token permissions/expiry were not verified. |
+| PR webhook actions `opened`, `synchronize`, `reopened`, and `ready_for_review` start analysis. | `sentinel/main.py`, `github_webhook` | Implemented. Other pull-request actions are ignored. |
+| Check Run actions allow rerun and applying a verified patch; apply checks the analyzed head is still current. | `sentinel/github.py` creates the actions; `sentinel/main.py` handles requested actions; `sentinel/github.py`, `apply_verified_patch`, checks the expected SHA. | Implemented, but live Check Run interaction was not exercised. |
+| Health, readiness, docs, and dashboard are available at the documented paths. | `sentinel/main.py`, routes `/`, `/health`, `/ready`, and FastAPI-generated `/docs` | Routes are implemented; availability depends on starting the service and database. |
+| OpenTelemetry traces can be sent to `OTEL_EXPORTER_OTLP_ENDPOINT`. | `sentinel/observability.py`, `sentinel/main.py`, `docker-compose.yml` | Implemented when configured; no trace collector was used during this audit. |
+| Model pricing JSON provides estimated cost per million tokens. | `sentinel/agents.py` reads `MODEL_PRICING_PER_MILLION`; `sentinel/config.py` defines the setting. | Implemented as an estimate when a model rate is supplied, not a billed-cost measurement. |
 | CI runs lint, tests, and builds both Docker images. | `.github/workflows/ci.yml` | Workflow configuration exists; current green status is not asserted by this audit. |
 | Target project dependencies are not installed dynamically in the sandbox. | `sentinel/sandbox.py` copies the source and runs preselected Python/Jest commands; it does not install target dependencies. | Implemented. |
 

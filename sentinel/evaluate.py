@@ -104,8 +104,14 @@ def main() -> None:
     models = [item.strip() for item in args.models.split(",") if item.strip()] if args.models else [settings.llm_model]
     all_rows = []
     for model in models:
-        rows = [evaluate_case(case, model, index) for index, case in enumerate(cases, start=1)]
-        csv_path, markdown_path, json_path = write_results(rows, model, args.output_dir)
+        model_output = args.output_dir
+        if len(models) > 1:
+            safe_model = "".join(character if character.isalnum() or character in "-_" else "_" for character in model)
+            model_output = args.output_dir / safe_model
+        rows = []
+        for index, case in enumerate(cases, start=1):
+            rows.append(evaluate_case(case, model, index))
+            csv_path, markdown_path, json_path = write_results(rows, model, model_output)
         all_rows.extend(rows)
         print(f"{model}: {len(rows)} fixture cases")
         print(f"CSV: {csv_path.resolve()}")

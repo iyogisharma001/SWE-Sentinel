@@ -103,10 +103,17 @@ class SentinelWorkflow:
             failure = "none" if code == 0 else "generated_tests_failed"
             output = (f"[EXISTING SUITE] exit={suite['exit_code']}\n{suite.get('output', '')}\n\n" +
                       "\n\n".join(generated_output))
-            return {"exit_code": code, "output": output, "failure_category": failure,
-                    "sandbox_image_id": suite.get("image_id", self.settings.sandbox_image),
-                    "existing_suite_exit_code": suite["exit_code"], "existing_suite_output": suite.get("output", ""),
-                    "head_test_results": head_test_results}
+            updates = {"exit_code": code, "output": output, "failure_category": failure,
+                       "sandbox_image_id": suite.get("image_id", self.settings.sandbox_image),
+                       "existing_suite_exit_code": suite["exit_code"], "existing_suite_output": suite.get("output", ""),
+                       "head_test_results": head_test_results}
+            if state.get("test_evidence"):
+                updates["test_evidence"] = state["test_evidence"]
+                updates["base_exit_code"] = state.get("base_exit_code")
+                updates["delta_detected"] = state.get("delta_detected")
+            elif state.get("base_root"):
+                updates.update(self._verify_baseline({**state, "head_test_results": head_test_results, "output": output}))
+            return updates
         except Exception as exc:
             return {"exit_code": 125, "output": str(exc), "failure_category": "sandbox_unavailable"}
 
@@ -124,6 +131,15 @@ class SentinelWorkflow:
         return "retry" if state.get("patch") else "finish"
 
     def _verify_baseline(self, state: WorkflowState) -> dict[str, Any]:
+        if state.get("test_evidence"):
+            evidence = state["test_evidence"]
+            regressions = sum(item.get("classification") == "REGRESSION" for item in evidence)
+            base_failed = any(item.get("base_exit_code") != 0 for item in evidence)
+            has_bad = any(item.get("classification") == "BAD" for item in evidence)
+            detected = regressions > 0
+            return {"base_exit_code": 1 if base_failed else 0, "delta_detected": detected,
+                    "failure_category": "none" if detected else ("generated_tests_failed" if has_bad else "test_not_discriminative"),
+                    "test_evidence": evidence}
         try:
             evidence = []
             base_outputs = []
@@ -139,9 +155,11 @@ class SentinelWorkflow:
                 base_outputs.append(f"[BASE TEST {index}] exit={base_code}\n{base.get('output', '')}")
             regression_count = sum(item["classification"] == "REGRESSION" for item in evidence)
             detected = regression_count > 0
-            failure = "none" if detected else "test_not_discriminative"
+            base_failed = any(item["base_exit_code"] != 0 for item in evidence)
+            has_bad_tests = any(item["classification"] == "BAD" for item in evidence)
+            failure = "none" if detected else ("generated_tests_failed" if has_bad_tests else "test_not_discriminative")
             output = state.get("output", "") + "\n\n" + "\n\n".join(base_outputs)
-            return {"base_exit_code": 1 if detected else 0, "delta_detected": detected, "failure_category": failure,
+            return {"base_exit_code": 1 if base_failed else 0, "delta_detected": detected, "failure_category": failure,
                     "output": output, "test_evidence": evidence}
         except Exception as exc:
             return {"base_exit_code": 125, "delta_detected": False, "failure_category": "baseline_unavailable", "output": state.get("output", "") + f"\n\n[BASELINE ERROR] {exc}"}
@@ -183,9 +201,13 @@ class SentinelWorkflow:
         return {"attempts": attempt, "patch": candidate}
 
     def _finish(self, state: WorkflowState) -> dict[str, Any]:
+        if state.get("base_root") and state.get("head_test_results") and not state.get("test_evidence"):
+            evidence = self._verify_baseline(state)
+        else:
+            evidence = {}
         if state.get("exit_code") == 0 and state.get("patch"):
-            return {"status": "needs_review"}
-        return {"status": "passed" if state.get("exit_code") == 0 else "failed"}
+            return {**evidence, "status": "needs_review"}
+        return {**evidence, "status": "passed" if state.get("exit_code") == 0 else "failed"}
 
     def run(self, owner: str, repo: str, number: int, sha: str, diff: str, source_dir: Path, *, base_dir: Path | None = None, requirements: str = "") -> AnalysisResult:
         started = time.perf_counter()
@@ -199,7 +221,7 @@ class SentinelWorkflow:
             "failed": "The generated tests did not pass. Review the test output and findings.",
             "needs_review": "A candidate patch passed the generated tests and is ready for human review.",
         }.get(status, "Analysis could not be completed.")
-        if state.get("delta_detected") is False and state.get("base_exit_code") == 0:
+        if status == "passed" and state.get("delta_detected") is False and state.get("base_exit_code") == 0:
             summary += " The generated tests also passed on the base revision, so they may not distinguish the change."
         return AnalysisResult(status=status, repository=f"{owner}/{repo}", pull_number=number, summary=summary,
                               findings=state.get("findings", []), tests=state.get("tests", []), patch=state.get("patch"),

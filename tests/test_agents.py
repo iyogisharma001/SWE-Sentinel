@@ -35,6 +35,20 @@ def test_extract_json_strips_think_block_and_surrounding_text():
     assert json.loads(extract_json(raw))["patch"] is None
 
 
+def test_test_synthesis_prompt_prefers_exception_types(monkeypatch):
+    engine = AgentEngine(Settings(_env_file=None))
+    observed = {}
+
+    def fake_call(task, context, error=""):
+        observed["task"] = task
+        return {"tests": [{"path": "tests/test_any.py", "content": "def test_ok(): pass", "rationale": "case"}]}
+
+    monkeypatch.setattr(engine, "_tool_call", fake_call)
+    engine.synthesize_tests({}, "", "")
+
+    assert "Prefer asserting exception types over exact message strings" in observed["task"]
+
+
 def test_model_output_parse_failure_retries_once_with_clear_feedback():
     valid = '{"findings": [], "tests": [], "patch": null}'
     engine, completions = _engine([_response("not-json"), _response(valid)])

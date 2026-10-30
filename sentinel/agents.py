@@ -100,7 +100,7 @@ class AgentEngine:
         return []
 
     def synthesize_tests(self, context: dict[str, Any], diff: str, requirements: str = "") -> list[GeneratedTest]:
-        result = self._tool_call("Synthesize minimal executable regression tests for this change. Tests must assert the stated behavior and edge cases.", {"context": context, "diff": diff, "requirements": requirements})
+        result = self._tool_call("Synthesize minimal executable regression tests for this change. Tests must assert the stated behavior and edge cases. Prefer asserting exception types over exact message strings unless the pull request itself defines the message.", {"context": context, "diff": diff, "requirements": requirements})
         if result:
             try:
                 return [GeneratedTest.model_validate(item) for item in result.get("tests", [])]
