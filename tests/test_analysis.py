@@ -15,7 +15,9 @@ def test_changed_paths_are_unique_and_exclude_deleted_files():
 
 
 def test_tree_sitter_context_contains_signatures_and_caller_edges(tmp_path: Path):
-    (tmp_path / "service.py").write_text("def outer(value):\n    return inner(value)\n\ndef inner(value):\n    return value\n", encoding="utf-8")
+    (tmp_path / "service.py").write_text(
+        "def outer(value):\n    return inner(value)\n\ndef inner(value):\n    return value\n", encoding="utf-8"
+    )
     context = parse_context(tmp_path, ["service.py"])
     item = context["files"][0]
     assert {symbol["name"] for symbol in item["symbols"]} >= {"outer", "inner"}

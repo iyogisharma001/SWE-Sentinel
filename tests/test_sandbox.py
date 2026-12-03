@@ -26,8 +26,9 @@ def test_generated_test_path_must_stay_in_test_directory(path):
 
 
 def test_generated_test_is_written_to_its_own_file(tmp_path):
-    write_generated_tests(tmp_path, [{"path": "tests/test_sentinel_generated_42.py",
-                                      "content": "def test_generated():\n    assert True"}])
+    write_generated_tests(
+        tmp_path, [{"path": "tests/test_sentinel_generated_42.py", "content": "def test_generated():\n    assert True"}]
+    )
     assert (tmp_path / "tests/test_sentinel_generated_42.py").read_text().startswith("def test_generated")
 
 

@@ -62,9 +62,14 @@ def test_signed_check_run_action_is_ignored_when_writes_are_disabled(monkeypatch
     signature = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
     with TestClient(main.app) as client:
-        response = client.post("/webhooks/github", content=body, headers={
-            "X-Hub-Signature-256": signature, "X-GitHub-Event": "check_run",
-        })
+        response = client.post(
+            "/webhooks/github",
+            content=body,
+            headers={
+                "X-Hub-Signature-256": signature,
+                "X-GitHub-Event": "check_run",
+            },
+        )
 
     assert response.status_code == 202
     assert response.json()["reason"] == "GitHub writes are disabled"
