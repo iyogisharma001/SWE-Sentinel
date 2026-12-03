@@ -1,10 +1,13 @@
 import base64
 import hashlib
 import hmac
+import io
+import json
 import subprocess
 import tarfile
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
@@ -14,6 +17,9 @@ import jwt
 
 from sentinel.config import Settings
 from sentinel.observability import tracer
+
+# Keep patched files byte-for-byte: Git for Windows defaults to core.autocrlf=true.
+GIT = ["git", "-c", "core.autocrlf=false"]
 
 
 class GitHubError(RuntimeError):
@@ -38,7 +44,11 @@ class GitHubClient:
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": settings.github_app_user_agent,
         }
-        token = self._installation_token() if self.installation_id and settings.github_app_id and settings.github_app_private_key else settings.github_token
+        token = (
+            self._installation_token()
+            if self.installation_id and settings.github_app_id and settings.github_app_private_key
+            else settings.github_token
+        )
         if token:
             self.headers["Authorization"] = f"Bearer {token}"
 
@@ -48,9 +58,15 @@ class GitHubClient:
             return cached[0]
         now = int(time.time())
         private_key = self.settings.github_app_private_key.replace("\\n", "\n")
-        app_jwt = jwt.encode({"iat": now - 30, "exp": now + 540, "iss": self.settings.github_app_id}, private_key, algorithm="RS256")
-        response = self._request("POST", f"{self.settings.github_api_url}/app/installations/{self.installation_id}/access_tokens",
-                                 headers={**self.headers, "Authorization": f"Bearer {app_jwt}"}, json={})
+        app_jwt = jwt.encode(
+            {"iat": now - 30, "exp": now + 540, "iss": self.settings.github_app_id}, private_key, algorithm="RS256"
+        )
+        response = self._request(
+            "POST",
+            f"{self.settings.github_api_url}/app/installations/{self.installation_id}/access_tokens",
+            headers={**self.headers, "Authorization": f"Bearer {app_jwt}"},
+            json={},
+        )
         body = response.json()
         expires = time.time() + 3000
         self._installation_tokens[self.installation_id] = body["token"], expires
@@ -71,36 +87,65 @@ class GitHubClient:
     def create_check(self, owner: str, repo: str, sha: str, name: str = "SWE-Sentinel") -> int | None:
         if "Authorization" not in self.headers:
             return None
-        body: dict[str, Any] = {"name": name, "head_sha": sha, "status": "in_progress",
-                                "output": {"title": "Analysis running", "summary": "SWE-Sentinel is inspecting this change."}}
+        body: dict[str, Any] = {
+            "name": name,
+            "head_sha": sha,
+            "status": "in_progress",
+            "output": {"title": "Analysis running", "summary": "SWE-Sentinel is inspecting this change."},
+        }
         if self.settings.github_app_id and self.installation_id:
-            body["actions"] = [{"label": "Run again", "description": "Re-run SWE-Sentinel analysis", "identifier": "rerun_analysis"},
-                                {"label": "Apply verified patch", "description": "Apply the passing candidate patch to the PR branch", "identifier": "apply_candidate"}]
+            body["actions"] = [
+                {"label": "Run again", "description": "Re-run SWE-Sentinel analysis", "identifier": "rerun_analysis"},
+                {
+                    "label": "Apply verified patch",
+                    "description": "Apply the passing candidate patch to the PR branch",
+                    "identifier": "apply_candidate",
+                },
+            ]
         response = self._request(
-            "POST", f"{self.settings.github_api_url}/repos/{owner}/{repo}/check-runs",
+            "POST",
+            f"{self.settings.github_api_url}/repos/{owner}/{repo}/check-runs",
             json=body,
         )
         return response.json()["id"]
 
-    def finish_check(self, owner: str, repo: str, check_id: int | None, conclusion: str, title: str, summary: str, annotations: list[dict[str, Any]] | None = None) -> None:
+    def finish_check(
+        self,
+        owner: str,
+        repo: str,
+        check_id: int | None,
+        conclusion: str,
+        title: str,
+        summary: str,
+        annotations: list[dict[str, Any]] | None = None,
+    ) -> None:
         if check_id is None:
             return
         self._request(
-            "PATCH", f"{self.settings.github_api_url}/repos/{owner}/{repo}/check-runs/{check_id}",
-            json={"status": "completed", "conclusion": conclusion, "completed_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(), "output": {"title": title, "summary": summary, "annotations": (annotations or [])[:50]}},
+            "PATCH",
+            f"{self.settings.github_api_url}/repos/{owner}/{repo}/check-runs/{check_id}",
+            json={
+                "status": "completed",
+                "conclusion": conclusion,
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "output": {"title": title, "summary": summary, "annotations": (annotations or [])[:50]},
+            },
         )
 
     def upload_sarif(self, owner: str, repo: str, sha: str, ref: str, sarif: dict[str, Any]) -> None:
         if "Authorization" not in self.headers:
             return
-        import json
         encoded = base64.b64encode(json.dumps(sarif).encode()).decode("ascii")
-        self._request("POST", f"{self.settings.github_api_url}/repos/{owner}/{repo}/code-scanning/sarifs",
-                      json={"commit_sha": sha, "ref": ref, "sarif": encoded})
+        self._request(
+            "POST",
+            f"{self.settings.github_api_url}/repos/{owner}/{repo}/code-scanning/sarifs",
+            json={"commit_sha": sha, "ref": ref, "sarif": encoded},
+        )
 
     def get_diff(self, owner: str, repo: str, number: int) -> str:
         response = self._request(
-            "GET", f"{self.settings.github_api_url}/repos/{owner}/{repo}/pulls/{number}",
+            "GET",
+            f"{self.settings.github_api_url}/repos/{owner}/{repo}/pulls/{number}",
             headers={**self.headers, "Accept": "application/vnd.github.v3.diff"},
         )
         return response.text[:200_000]
@@ -112,7 +157,7 @@ class GitHubClient:
             raise GitHubError("Source archive exceeds configured size limit")
         root = destination.resolve()
         try:
-            with tarfile.open(fileobj=__import__("io").BytesIO(response.content), mode="r:gz") as archive:
+            with tarfile.open(fileobj=io.BytesIO(response.content), mode="r:gz") as archive:
                 members = archive.getmembers()
                 if sum(member.size for member in members) > self.settings.max_archive_bytes or len(members) > 20_000:
                     raise GitHubError("Source archive expands beyond configured safety limits")
@@ -142,9 +187,11 @@ class GitHubClient:
             raise GitHubError(f"Could not unpack source archive: {exc}") from exc
 
     def comment(self, owner: str, repo: str, number: int, body: str) -> None:
-        if not self.settings.github_token:
+        if "Authorization" not in self.headers:  # PAT or GitHub App installation token
             return
-        self._request("POST", f"{self.settings.github_api_url}/repos/{owner}/{repo}/issues/{number}/comments", json={"body": body})
+        self._request(
+            "POST", f"{self.settings.github_api_url}/repos/{owner}/{repo}/issues/{number}/comments", json={"body": body}
+        )
 
     def pull_request(self, owner: str, repo: str, number: int) -> dict[str, Any]:
         return self._request("GET", f"{self.settings.github_api_url}/repos/{owner}/{repo}/pulls/{number}").json()
@@ -152,7 +199,11 @@ class GitHubClient:
     def submit_review(self, owner: str, repo: str, number: int, commit: str, body: str, event: str) -> None:
         if event not in {"APPROVE", "REQUEST_CHANGES", "COMMENT"}:
             raise ValueError("Invalid review event")
-        self._request("POST", f"{self.settings.github_api_url}/repos/{owner}/{repo}/pulls/{number}/reviews", json={"commit_id": commit, "body": body, "event": event})
+        self._request(
+            "POST",
+            f"{self.settings.github_api_url}/repos/{owner}/{repo}/pulls/{number}/reviews",
+            json={"commit_id": commit, "body": body, "event": event},
+        )
 
     def apply_verified_patch(self, owner: str, repo: str, number: int, expected_sha: str, diff: str) -> str:
         """Commit a reviewer-approved, already-tested patch to the PR head branch."""
@@ -165,13 +216,16 @@ class GitHubClient:
         with tempfile.TemporaryDirectory(prefix="sentinel-approved-patch-") as directory:
             root = Path(directory)
             self.download_source(head_owner, head_repo, expected_sha, root)
-            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True, capture_output=True, timeout=10)
+            subprocess.run([*GIT, "init", "--quiet"], cwd=root, check=True, capture_output=True, timeout=10)
             patch_path = root / ".sentinel-approved.patch"
-            patch_path.write_text(diff, encoding="utf-8")
-            check = subprocess.run(["git", "apply", "--check", str(patch_path)], cwd=root, capture_output=True, text=True, timeout=10)
+            # LF only: on Windows, text mode would write CRLF and `git apply` would reject the patch.
+            patch_path.write_text(diff, encoding="utf-8", newline="\n")
+            check = subprocess.run(
+                [*GIT, "apply", "--check", str(patch_path)], cwd=root, capture_output=True, text=True, timeout=10
+            )
             if check.returncode:
                 raise GitHubError(f"Approved patch no longer applies cleanly: {check.stderr}")
-            subprocess.run(["git", "apply", str(patch_path)], cwd=root, check=True, capture_output=True, timeout=10)
+            subprocess.run([*GIT, "apply", str(patch_path)], cwd=root, check=True, capture_output=True, timeout=10)
             patch_path.unlink(missing_ok=True)
             paths = []
             for line in diff.splitlines():
@@ -182,16 +236,34 @@ class GitHubClient:
                     paths.append(path)
             if not paths:
                 raise GitHubError("Approved patch does not contain a changed file")
-            commit_data = self._request("GET", f"{self.settings.github_api_url}/repos/{head_owner}/{head_repo}/git/commits/{expected_sha}").json()
+            commit_data = self._request(
+                "GET", f"{self.settings.github_api_url}/repos/{head_owner}/{head_repo}/git/commits/{expected_sha}"
+            ).json()
             entries = []
             for path in dict.fromkeys(paths):
                 file_path = root / Path(*PurePosixPath(path).parts)
                 if not file_path.is_file():
                     raise GitHubError("Approved patch may not delete source files")
-                blob = self._request("POST", f"{self.settings.github_api_url}/repos/{head_owner}/{head_repo}/git/blobs", json={"content": base64.b64encode(file_path.read_bytes()).decode("ascii"), "encoding": "base64"}).json()
+                blob = self._request(
+                    "POST",
+                    f"{self.settings.github_api_url}/repos/{head_owner}/{head_repo}/git/blobs",
+                    json={"content": base64.b64encode(file_path.read_bytes()).decode("ascii"), "encoding": "base64"},
+                ).json()
                 entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
-            tree = self._request("POST", f"{self.settings.github_api_url}/repos/{head_owner}/{head_repo}/git/trees", json={"base_tree": commit_data["tree"]["sha"], "tree": entries}).json()
-            new_commit = self._request("POST", f"{self.settings.github_api_url}/repos/{head_owner}/{head_repo}/git/commits", json={"message": "Apply SWE-Sentinel verified patch", "tree": tree["sha"], "parents": [expected_sha]}).json()
-            self._request("PATCH", f"{self.settings.github_api_url}/repos/{head_owner}/{head_repo}/git/refs/heads/{quote(branch, safe='')}", json={"sha": new_commit["sha"], "force": False})
+            tree = self._request(
+                "POST",
+                f"{self.settings.github_api_url}/repos/{head_owner}/{head_repo}/git/trees",
+                json={"base_tree": commit_data["tree"]["sha"], "tree": entries},
+            ).json()
+            new_commit = self._request(
+                "POST",
+                f"{self.settings.github_api_url}/repos/{head_owner}/{head_repo}/git/commits",
+                json={"message": "Apply SWE-Sentinel verified patch", "tree": tree["sha"], "parents": [expected_sha]},
+            ).json()
+            self._request(
+                "PATCH",
+                f"{self.settings.github_api_url}/repos/{head_owner}/{head_repo}/git/refs/heads/"
+                + quote(branch, safe=""),
+                json={"sha": new_commit["sha"], "force": False},
+            )
             return new_commit["sha"]
-

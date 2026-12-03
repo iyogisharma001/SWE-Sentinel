@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o-mini"
     llm_temperature: float = 0.0
     llm_thinking: str = "off"
+    # Context window the model is actually served with (Ollama defaults to 4096 unless
+    # OLLAMA_CONTEXT_LENGTH is raised). Prompts are trimmed to fit, leaving room for the reply.
+    llm_context_tokens: int = 4096
     model_pricing_per_million: str = "{}"
     sandbox_image: str = "swe-sentinel-sandbox:latest"
     sandbox_timeout_seconds: int = 90
@@ -42,4 +45,3 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-

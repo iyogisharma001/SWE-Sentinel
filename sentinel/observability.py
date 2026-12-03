@@ -17,4 +17,3 @@ def configure_tracing(endpoint: str = "") -> None:
 
 def tracer(name: str):
     return trace.get_tracer(name)
-

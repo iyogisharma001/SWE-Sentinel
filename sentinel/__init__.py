@@ -1,2 +1,1 @@
 """SWE-Sentinel application package."""
-

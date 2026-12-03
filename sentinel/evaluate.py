@@ -14,8 +14,15 @@ from sentinel.workflow import SentinelWorkflow
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULT_FIELDS = [
-    "case", "tests_generated", "REGRESSION", "CONTROL", "BAD_TEST_ERROR", "BAD_ASSERTION",
-    "duration_seconds", "tokens", "notes",
+    "case",
+    "tests_generated",
+    "REGRESSION",
+    "CONTROL",
+    "BAD_TEST_ERROR",
+    "BAD_ASSERTION",
+    "duration_seconds",
+    "tokens",
+    "notes",
 ]
 
 
@@ -35,57 +42,99 @@ def evaluate_case(case: dict[str, Any], model: str, case_number: int) -> dict[st
             base_dir, head_dir = root / "base", root / "head"
             _write_source(base_dir, case["path"], case["base"])
             _write_source(head_dir, case["path"], case["head"])
-            diff = "\n".join(difflib.unified_diff(
-                case["base"].splitlines(), case["head"].splitlines(),
-                fromfile=f"a/{case['path']}", tofile=f"b/{case['path']}", lineterm="",
-            ))
-            result = workflow.run("local", "fixture", case_number, case["id"], diff, head_dir,
-                                  base_dir=base_dir, requirements=case["requirement"])
-        counts = {name: sum(item.classification == name for item in result.test_evidence)
-                  for name in ("REGRESSION", "CONTROL", "BAD_TEST_ERROR", "BAD_ASSERTION")}
+            diff = "\n".join(
+                difflib.unified_diff(
+                    case["base"].splitlines(),
+                    case["head"].splitlines(),
+                    fromfile=f"a/{case['path']}",
+                    tofile=f"b/{case['path']}",
+                    lineterm="",
+                )
+            )
+            result = workflow.run(
+                "local",
+                "fixture",
+                case_number,
+                case["id"],
+                diff,
+                head_dir,
+                base_dir=base_dir,
+                requirements=case["requirement"],
+            )
+        counts = {
+            name: sum(item.classification == name for item in result.test_evidence)
+            for name in ("REGRESSION", "CONTROL", "BAD_TEST_ERROR", "BAD_ASSERTION")
+        }
         elapsed = round(time.perf_counter() - started, 3)
         return {
-            "case": case["id"], "kind": case.get("kind", "local_fixture"),
-            "tests_generated": len(result.tests), **counts,
+            "case": case["id"],
+            "kind": case.get("kind", "local_fixture"),
+            "tests_generated": sum(test.origin == "model" for test in result.tests),
+            **counts,
             "duration_seconds": elapsed,
             "tokens": result.prompt_tokens + result.completion_tokens,
-            "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens,
+            "prompt_tokens": result.prompt_tokens,
+            "completion_tokens": result.completion_tokens,
             "failure_category": result.failure_category,
             "notes": result.summary,
         }
     except Exception as exc:
         return {
-            "case": case["id"], "kind": case.get("kind", "local_fixture"),
-            "tests_generated": 0, "REGRESSION": 0, "CONTROL": 0, "BAD_TEST_ERROR": 0, "BAD_ASSERTION": 0,
-            "duration_seconds": round(time.perf_counter() - started, 3), "tokens": 0,
-            "prompt_tokens": 0, "completion_tokens": 0, "failure_category": "evaluation_error",
+            "case": case["id"],
+            "kind": case.get("kind", "local_fixture"),
+            "tests_generated": 0,
+            "REGRESSION": 0,
+            "CONTROL": 0,
+            "BAD_TEST_ERROR": 0,
+            "BAD_ASSERTION": 0,
+            "duration_seconds": round(time.perf_counter() - started, 3),
+            "tokens": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "failure_category": "evaluation_error",
             "notes": f"Evaluation error: {exc}",
         }
 
 
 def render_markdown(rows: list[dict[str, Any]], model: str) -> str:
-    lines = [f"# SWE-Sentinel evaluation: `{model}`", "",
-             "| Case | Tests generated | REGRESSION | CONTROL | BAD_TEST_ERROR | BAD_ASSERTION | Duration (s) | Tokens | Notes |",
-             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |"]
+    lines = [
+        f"# SWE-Sentinel evaluation: `{model}`",
+        "",
+        "| Case | Tests generated | REGRESSION | CONTROL | BAD_TEST_ERROR | BAD_ASSERTION "
+        "| Duration (s) | Tokens | Notes |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
     for row in rows:
         notes = str(row["notes"]).replace("|", "\\|").replace("\n", " ")
-        lines.append(f"| {row['case']} | {row['tests_generated']} | {row['REGRESSION']} | {row['CONTROL']} | "
-                     f"{row['BAD_TEST_ERROR']} | {row['BAD_ASSERTION']} | {row['duration_seconds']} | {row['tokens']} | {notes} |")
-    lines += ["", "## Metric definitions", "",
-              "- **Tests generated:** number of generated test artifacts returned for the case.",
-              "- **REGRESSION:** generated test fails on base and passes on head; the only category counted as evidence.",
-              "- **CONTROL:** generated test passes on both base and head; it does not demonstrate a behavior change.",
-              "- **BAD_TEST_ERROR:** generated test has a syntax, import/name, collection, sandbox, or timeout error.",
-              "- **BAD_ASSERTION:** an assertion fails on head; these are separate from test-code errors.",
-              "- **Duration:** measured wall time for the local analysis, including model and sandbox work.",
-              "- **Tokens:** prompt plus completion tokens reported by the configured model API; zero means usage was not returned or the run failed.",
-              "- **Notes:** workflow summary; inspect the JSON report for full per-test evidence and outputs."]
+        lines.append(
+            f"| {row['case']} | {row['tests_generated']} | {row['REGRESSION']} | {row['CONTROL']} | "
+            f"{row['BAD_TEST_ERROR']} | {row['BAD_ASSERTION']} | {row['duration_seconds']} | "
+            f"{row['tokens']} | {notes} |"
+        )
+    lines += [
+        "",
+        "## Metric definitions",
+        "",
+        "- **Tests generated:** number of generated test artifacts returned for the case.",
+        "- **REGRESSION:** generated test fails on base and passes on head; the only category counted as evidence.",
+        "- **CONTROL:** generated test passes on both base and head; it does not demonstrate a behavior change.",
+        "- **BAD_TEST_ERROR:** generated test has a syntax, import/name, collection, sandbox, or timeout error.",
+        "- **BAD_ASSERTION:** an assertion fails on head; these are separate from test-code errors.",
+        "- **Duration:** measured wall time for the local analysis, including model and sandbox work.",
+        "- **Tokens:** prompt plus completion tokens reported by the configured model API; "
+        "zero means usage was not returned or the run failed.",
+        "- **Notes:** workflow summary; inspect the JSON report for full per-test evidence and outputs.",
+    ]
     return "\n".join(lines) + "\n"
 
 
 def write_results(rows: list[dict[str, Any]], model: str, output_dir: Path) -> tuple[Path, Path, Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
-    csv_path, markdown_path, json_path = (output_dir / "results.csv", output_dir / "results.md", output_dir / "results.json")
+    csv_path, markdown_path, json_path = (
+        output_dir / "results.csv",
+        output_dir / "results.md",
+        output_dir / "results.json",
+    )
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=RESULT_FIELDS)
         writer.writeheader()

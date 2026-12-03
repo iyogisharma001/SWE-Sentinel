@@ -25,6 +25,23 @@ flowchart TD
     N -. runs .-> F
 ```
 
+### Code map
+
+| Module | Responsibility |
+| --- | --- |
+| `sentinel/workflow.py` | LangGraph pipeline: analyst → test synthesis → sandbox runs → base comparison → optional patch → finish |
+| `sentinel/generated_tests.py` | Lifecycle of one generated test: host pre-flight, repair loop, head run, base run, classification |
+| `sentinel/test_harness.py` | Host-side checks before Docker: syntax, undefined names (Ruff F821), imports that will resolve in the sandbox |
+| `sentinel/evidence.py` | REGRESSION / CONTROL / BAD_TEST_ERROR / BAD_ASSERTION classification and summaries |
+| `sentinel/agents.py` | Prompts, tool schemas, and forced tool calls to an OpenAI-compatible model |
+| `sentinel/sandbox.py` | Disposable workspace and locked-down Docker container that runs pytest or jest |
+| `sentinel/analysis.py` | Tree-sitter context for changed files and heuristic risk indicators |
+| `sentinel/github.py` | GitHub REST client: diffs, safe tarball extraction, checks, comments, reviewer-approved commits |
+| `sentinel/reporting.py` | Markdown report |
+| `sentinel/main.py` | FastAPI webhook service, job tracking, and the reviewer patch page |
+| `sentinel/analyze_pr.py` | Read-only CLI for one public PR |
+| `sentinel/evaluate.py`, `sentinel/evaluate_prs.py` | Local fixture evaluation and real-PR evaluation |
+
 ## Windows and Ollama setup
 
 Requirements: Python 3.13, Docker Desktop using Linux containers, and Ollama with a model already pulled. The default sandbox image supports Python tests; target-project dependencies are not installed automatically.
@@ -38,7 +55,7 @@ python -m pip install -e ".[dev]"
 docker build -t swe-sentinel-sandbox:latest -f Dockerfile .
 ```
 
-Copy `.env.example` to `.env` and set the local model configuration. Keep all credentials private. For Ollama, the relevant variables are `OPENAI_API_KEY` (a non-empty local placeholder such as `ollama`), `OPENAI_BASE_URL` (for example `http://localhost:11434/v1`), and `LLM_MODEL` (for example `qwen3.5:4b`). Optional model controls are `LLM_TEMPERATURE=0` for reproducible sampling and `LLM_THINKING=off` to request no reasoning output from Ollama. `MAX_TEST_REPAIR_ATTEMPTS=2` controls the separate generated-test repair loop. Confirm that Ollama is serving the model with `ollama list`.
+Copy `.env.example` to `.env` and set the local model configuration. Keep all credentials private. For Ollama, the relevant variables are `OPENAI_API_KEY` (a non-empty local placeholder such as `ollama`), `OPENAI_BASE_URL` (for example `http://localhost:11434/v1`), and `LLM_MODEL` (for example `qwen3.5:4b`). Optional model controls are `LLM_TEMPERATURE=0` for reproducible sampling and `LLM_THINKING=off` to request no reasoning output from Ollama. `MAX_TEST_REPAIR_ATTEMPTS=2` controls the separate generated-test repair loop. `LLM_CONTEXT_TOKENS` (default 4096) must match the context window the model is served with; Ollama uses 4096 unless `OLLAMA_CONTEXT_LENGTH` is raised on the server. Sentinel sends only the code around each change and trims prompts to fit, because a server that receives an oversized prompt silently drops its beginning. Confirm that Ollama is serving the model with `ollama list`.
 
 Start the API and open the dashboard or API docs:
 
@@ -81,20 +98,62 @@ The command writes:
 - `results/results.md`
 - `results/results.json`
 
+## Evaluate on real bug-fix pull requests
+
+`evals/real_prs.json` lists merged bug-fix PRs from public, dependency-free Python libraries (toolz, boltons, more-itertools) plus the demo PR. Each is analyzed with the read-only pipeline above:
+
+```powershell
+python -m sentinel.evaluate_prs
+```
+
+The headline metric is the share of bug-fix PRs where at least one generated test is REGRESSION evidence (fails on the PR's base commit, passes on its head commit). Results are written to `results/real-prs/` after every case (the run reported below is saved in `evals/real_prs_results_2026-11-23.md` and `.json`), so an interrupted run still leaves a report. `--limit N` runs only the first N cases; `--cases` selects another list. A case can set `"expected": "no_regression"` to act as a control, and the report counts any evidence found on controls as false evidence.
+
+Two caveats apply to these numbers. The model sees the whole PR diff, including tests the PR author added, so it can borrow from them. And the sandbox does not install dependencies, so only projects that run with pytest alone are suitable.
+
 ## Results
 
-Verified for this follow-up on Python 3.13.4:
+### Real bug-fix pull requests
 
-- Ruff: passed.
-- Pytest: 45 passed in 13.17 seconds.
-- Total test coverage: 61%.
-- Ollama `qwen3.5:4b` accepted `reasoning_effort: "none"`; a direct OpenAI-compatible request returned `OK` with no reasoning field.
+One run of `python -m sentinel.evaluate_prs` on 23 November 2026, using Ollama `qwen3.5:4b` on CPU (4,096-token context window) and the default Docker sandbox:
 
-Three read-only runs on `iyogisharma001/sentinel-demo` PR #1 completed using Ollama and Docker. Each generated five tests and reported 0 REGRESSION, 2 CONTROL, 3 BAD_TEST_ERROR, and 0 BAD_ASSERTION. Durations were 548.877, 622.099, and 537.058 seconds. Each BAD_TEST_ERROR test used two repair attempts but still failed on base with a `ModuleNotFoundError`; therefore 0 generated tests qualified as regression evidence in these runs. The reports are under `.sentinel-work/reports/pr1-final-run1-verified/`, `pr1-final-run2/`, and `pr1-final-run3/`.
+**Regression evidence found in 7 of 9 merged bug-fix PRs.** Of the other two, the model returned no usable tests for one, and wrote only an incorrect test for the other.
 
-The five-fixture Ollama/Docker evaluation has not completed, so there are no fixture accuracy, regression-detection, or latency figures to report. An earlier attempt before the Ollama thinking-control update stalled while waiting for the local model response. Evaluation outputs are written incrementally under `results/` when the command completes cases.
+| PR | Evidence | Model tests | REGRESSION | CONTROL | BAD_TEST_ERROR | BAD_ASSERTION | Duration (s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| iyogisharma001/sentinel-demo#1 | yes | 5 | 4 | 1 | 0 | 0 | 348 |
+| pytoolz/toolz#635 | yes | 3 | 1 | 1 | 0 | 1 | 327 |
+| mahmoud/boltons#450 | yes | 1 | 1 | 0 | 0 | 0 | 287 |
+| mahmoud/boltons#406 | yes | 1 | 1 | 0 | 0 | 0 | 541 |
+| mahmoud/boltons#403 | model failed | 0 | — | — | — | — | 1,242 |
+| more-itertools/more-itertools#1342 | yes | 3 | 3 | 0 | 0 | 0 | 1,802 |
+| more-itertools/more-itertools#1311 | yes | 1 | 1 | 0 | 0 | 0 | 521 |
+| more-itertools/more-itertools#1153 | yes | 2 | 1 | 1 | 0 | 0 | 426 |
+| more-itertools/more-itertools#1082 | no | 1 | 0 | 0 | 0 | 1 | 884 |
 
-The CSV and Markdown table include the generated-test count, REGRESSION/CONTROL/BAD_TEST_ERROR/BAD_ASSERTION counts, elapsed duration, token count, and notes. Metric definitions are included in the Markdown report. Results are local artifacts and are ignored by Git.
+Across the 8 PRs where the model produced tests: 17 tests, 12 REGRESSION, 3 CONTROL, 0 BAD_TEST_ERROR (no import or syntax failures), and 2 BAD_ASSERTION, where the model's expected value was wrong. The median time per PR was 521 seconds on CPU. For `boltons#403` the model's reply could not be parsed after one retry, so Sentinel ran its fallback import smoke test; the report labels this `llm_parse_failure`, and the smoke test is not counted.
+
+How to read these numbers:
+
+- **The sample is small.** 9 PRs from 4 repositories, chosen because they run with pytest alone. This shows the approach works on real code. It is not a benchmark.
+- **The model sees the PR's own tests.** Every PR here includes the author's test in its diff, and some generated tests closely follow it (for example `toolz#635`). The results show that Sentinel can produce and *verify* a test that proves a fix. They do not show that the model would find the bug unaided.
+- **One run, one model.** LLM output varies between runs.
+
+### History: what had to be fixed to get here
+
+Before this round of fixes, three runs on the demo PR produced 0 REGRESSION each, and every real PR fell back to the import smoke test. The causes were bugs, not model quality:
+
+1. **Import validation accepted imports that could not work** (`from auth.claims import ...` for `src/auth/claims.py`). These tests then failed in Docker with `ModuleNotFoundError`. Imports are now checked against what the sandbox can actually resolve, and the model is told the exact import paths.
+2. **The base revision ran the unrepaired test.** After a test was fixed for the head run, the original version without the fixes was what ran on base.
+3. **Prompts overflowed the model's context window.** Up to 20,000 characters per changed file, plus symbol tables, call graphs and the diff, came to about 17,000 tokens. Ollama silently kept only the last 2,050, which dropped the instructions and the tool schema. The model now receives only the functions around each changed line, and the prompt is trimmed to fit `LLM_CONTEXT_TOKENS`.
+4. **Model failures were hidden.** The fallback smoke test was reported as if the model had written it. Fallback tests are now labelled, the model failure stays as the failure category, and evaluations count fallback tests separately.
+
+Other bugs fixed along the way: the heuristic security check crashed on the pattern `eval(` (it was treated as a regex); PR comments were skipped under GitHub App authentication; patches failed to apply, or had their line endings rewritten, on Windows hosts; and the CLI failed on PRs from deleted forks.
+
+### Code checks
+
+Python 3.13.4 on Windows 11: Ruff lint and format check pass, **89 tests pass**, and total coverage is **82%** (61% before the refactor).
+
+Local fixture evaluation (`python -m sentinel.evaluate`): not re-run after these changes.
 
 ### Evaluation metrics
 
@@ -109,7 +168,7 @@ The CSV and Markdown table include the generated-test count, REGRESSION/CONTROL/
 
 ## Sandbox and repair behavior
 
-Each generated test uses a separate `tests/test_sentinel_generated_<pr>_<index>.py` file in a disposable workspace. Before starting Docker, the host parses each file, checks undefined names with Ruff F821, and verifies imports from local project modules. The harness deterministically adds `import pytest` when needed and imports a uniquely matched changed project symbol when the test left it undefined; all such changes appear under “Harness fixes applied” in the report. A collision with an existing file is rejected without overwriting it. Sentinel runs the project's existing head suite separately, then runs each generated test against head and base and classifies the results.
+Each generated test uses a separate `tests/test_sentinel_generated_<pr>_<index>.py` file in a disposable workspace. Before starting Docker, the host parses each file, checks undefined names with Ruff F821, and checks that every import will resolve inside the sandbox: a project module at that path from the repository root, the standard library, or pytest. Anything else (a wrong path such as `auth.claims` for `src/auth/claims.py`, a relative import, or a package installed on the host but not in the image) is rejected before Docker starts, and the error lists the correct import lines for the changed files. To allow extra packages from a custom sandbox image, add them to `SANDBOX_THIRD_PARTY_MODULES` in `sentinel/test_harness.py`. The harness deterministically adds `import pytest` when needed and imports a uniquely matched changed project symbol when the test left it undefined; all such changes appear under “Harness fixes applied” in the report. A collision with an existing file is rejected without overwriting it. Sentinel runs the project's existing head suite separately, then runs each generated test against head and base and classifies the results.
 
 Generated test outcomes are **REGRESSION** (fails on base, passes on head), **CONTROL** (passes on both), **BAD_TEST_ERROR** (syntax, import, name, collection, or execution error), or **BAD_ASSERTION** (an assertion fails on head). Only REGRESSION tests count as evidence. For a BAD_TEST_ERROR, a separate test-repair loop gives the model the exact error output and current test; each candidate is revalidated on the host before it can run in Docker. The loop is capped by `MAX_TEST_REPAIR_ATTEMPTS` and is distinct from production patch repair. Reports list the attempt count per generated test and explicitly say when zero tests qualified as evidence.
 
@@ -128,7 +187,8 @@ python -m sentinel.sandbox_smoke
 - Tree-sitter context is limited to supported Python, JavaScript, and TypeScript files and changed-file slices; this is not a complete code property graph.
 - Generated tests are LLM suggestions. Results depend on the model, prompt, and dependency support, and passing tests do not prove correctness.
 - Target repository dependencies are not installed dynamically. Add a reviewed, pinned sandbox image for projects needing extra packages.
-- The evaluator's five fixtures are small demonstrations, not a statistically meaningful benchmark. No performance or accuracy claim is made from them until a real run completes.
+- The evaluations are small: five local fixtures and nine real PRs. They show the approach works on real code; they are not a statistically meaningful benchmark.
+- Small local models have small context windows. Set `LLM_CONTEXT_TOKENS` to the window the model is actually served with (for Ollama, raise it with the `OLLAMA_CONTEXT_LENGTH` server setting) so prompts are trimmed to fit.
 - Public PR analysis requires network access from the host to GitHub and to the configured model endpoint. The test container itself has networking disabled.
 - Static analysis checks are heuristic and should not replace a security review.
 
@@ -136,8 +196,9 @@ python -m sentinel.sandbox_smoke
 
 ```powershell
 python -m ruff check .
+python -m ruff format --check .
 python -m pytest -q
 python -m pytest --cov=sentinel --cov-report=term-missing
 ```
 
-GitHub Actions runs Ruff, pytest with coverage, and builds the application and sandbox Docker images.
+Ruff enforces a 120-character line limit and a cyclomatic complexity limit of 12 per function. GitHub Actions runs Ruff (lint and format check), pytest with coverage, and builds the application and sandbox Docker images.
