@@ -32,6 +32,7 @@ from sentinel.evidence import (  # noqa: F401 - re-exported for existing importe
     evidence_summary,
     is_test_error_output,
 )
+from sentinel.findings import review_findings
 from sentinel.generated_tests import GeneratedTestRunner, TestRun
 from sentinel.models import AnalysisResult, CandidatePatch
 from sentinel.observability import tracer
@@ -154,9 +155,10 @@ class SentinelWorkflow:
     def _analyst(self, state: WorkflowState) -> dict[str, Any]:
         paths = changed_paths_from_diff(state["diff"])
         context = parse_context(Path(state["root"]), paths, changed_lines_from_diff(state["diff"]))
-        findings = self.agents.analyze(context, state["diff"], state.get("requirements", ""))
+        diff = state["diff"]
+        findings = review_findings(self.agents.analyze(context, diff, state.get("requirements", "")), diff)
         if not findings:
-            findings = deterministic_findings(state["diff"], context)
+            findings = review_findings(deterministic_findings(diff, context), diff)
         return {"context": context, "findings": findings, "attempts": 0, "status": "failed", "failure_category": "none"}
 
     def _synthesize_tests(self, state: WorkflowState) -> dict[str, Any]:

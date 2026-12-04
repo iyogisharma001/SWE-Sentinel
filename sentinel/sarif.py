@@ -1,20 +1,36 @@
+"""Findings as SARIF and GitHub check annotations.
+
+Findings are unverified opinions (nothing executes them), so they are capped at warning level and never fail
+a check on their own; only executed test evidence decides the check conclusion.
+"""
+
 import re
 from typing import Any
 
-from sentinel.models import AnalysisResult
+from sentinel.models import AnalysisResult, Finding
+
+UNVERIFIED_PREFIX = "Unverified: "
+
+
+def _message(finding: Finding) -> str:
+    text = f"[{finding.severity}, {finding.source} opinion, not checked by running code] {finding.detail}"
+    if finding.evidence:
+        text += f"\nEvidence: {finding.evidence}"
+    return text
 
 
 def findings_to_sarif(result: AnalysisResult) -> dict[str, Any]:
     rules: dict[str, dict[str, str]] = {}
     results: list[dict[str, Any]] = []
-    levels = {"critical": "error", "high": "error", "medium": "warning", "low": "note", "info": "note"}
+    levels = {"critical": "warning", "high": "warning", "medium": "warning", "low": "note", "info": "note"}
     for finding in result.findings:
         rule_id = re.sub(r"[^a-zA-Z0-9_.-]+", "_", finding.title.lower()).strip("_")[:80] or "sentinel.finding"
-        rules[rule_id] = {"id": rule_id, "name": finding.title, "shortDescription": {"text": finding.title}}
+        title = UNVERIFIED_PREFIX + finding.title
+        rules[rule_id] = {"id": rule_id, "name": title, "shortDescription": {"text": title}}
         result_item: dict[str, Any] = {
             "ruleId": rule_id,
             "level": levels[finding.severity],
-            "message": {"text": finding.detail},
+            "message": {"text": _message(finding)},
         }
         if finding.file:
             region = {"startLine": max(1, finding.line or 1)}
@@ -41,7 +57,7 @@ def findings_to_sarif(result: AnalysisResult) -> dict[str, Any]:
 
 
 def findings_to_check_annotations(result: AnalysisResult) -> list[dict[str, Any]]:
-    level = {"critical": "failure", "high": "failure", "medium": "warning", "low": "notice", "info": "notice"}
+    level = {"critical": "warning", "high": "warning", "medium": "warning", "low": "notice", "info": "notice"}
     annotations = []
     for finding in result.findings:
         if not finding.file:
@@ -56,8 +72,8 @@ def findings_to_check_annotations(result: AnalysisResult) -> list[dict[str, Any]
                 "start_line": line,
                 "end_line": line,
                 "annotation_level": level[finding.severity],
-                "title": finding.title,
-                "message": finding.detail,
+                "title": UNVERIFIED_PREFIX + finding.title,
+                "message": _message(finding),
             }
         )
     return annotations[:50]

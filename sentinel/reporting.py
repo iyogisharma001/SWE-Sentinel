@@ -41,6 +41,26 @@ def _evidence_table(result: AnalysisResult) -> list[str]:
     return lines
 
 
+def _review_notes(result: AnalysisResult) -> list[str]:
+    lines = [
+        "",
+        "### Review notes (unverified)",
+        "",
+        "Model or heuristic opinions. Nothing ran to check them, unlike the test evidence above; "
+        "style notes and claims that do not quote the new code were dropped.",
+        "",
+    ]
+    for finding in result.findings:
+        location = f" `{finding.file}{f':{finding.line}' if finding.line else ''}`" if finding.file else ""
+        lines.append(f"- **{finding.severity}**{location} — {finding.title}: {finding.detail}")
+        if finding.evidence:
+            evidence = finding.evidence.strip().splitlines()[0][:200].replace("`", "'")
+            lines.append(f"  - Evidence: `{evidence}`")
+    if not result.findings:
+        lines.append("- None worth reporting.")
+    return lines
+
+
 def _harness_and_repair_sections(result: AnalysisResult) -> list[str]:
     fixes = list(
         dict.fromkeys(fix for source in [*result.tests, *result.test_evidence] for fix in source.harness_fixes_applied)
@@ -101,6 +121,7 @@ def report_markdown(result: AnalysisResult, review_url: str = "") -> str:
     if result.existing_suite_output:
         lines += ["", "```text", result.existing_suite_output[-4_000:], "```"]
     lines += _evidence_table(result)
+    lines += _review_notes(result)
     lines += _harness_and_repair_sections(result)
     lines += [
         "",

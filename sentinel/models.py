@@ -9,6 +9,9 @@ class Finding(BaseModel):
     detail: str
     file: str | None = None
     line: int | None = None
+    # Code quoted from the new revision that shows the problem; findings without it are dropped.
+    evidence: str = ""
+    source: Literal["model", "heuristic"] = "model"
 
 
 class GeneratedTest(BaseModel):

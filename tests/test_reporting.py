@@ -14,7 +14,7 @@ def test_findings_render_as_sarif_and_check_annotations():
     annotation = findings_to_check_annotations(result)[0]
     assert sarif["version"] == "2.1.0"
     assert sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"] == 8
-    assert annotation["annotation_level"] == "failure"
+    assert annotation["annotation_level"] == "warning"  # unverified opinions never fail a check
     assert annotation["path"] == "src/app.py"
 
 
