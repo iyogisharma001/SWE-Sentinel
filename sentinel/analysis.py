@@ -197,14 +197,8 @@ def deterministic_findings(diff: str, context: dict[str, Any]) -> list[Finding]:
                         detail=explanation,
                         file=file["path"],
                         line=file["source"][: match.start()].count("\n") + 1,
+                        evidence=match.group(0),
+                        source="heuristic",
                     )
                 )
-    if not findings:
-        findings.append(
-            Finding(
-                severity="info",
-                title="No obvious risky pattern detected",
-                detail="Static checks are heuristic; generated tests provide additional regression coverage.",
-            )
-        )
     return findings[:20]
