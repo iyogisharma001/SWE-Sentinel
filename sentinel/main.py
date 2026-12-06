@@ -1,18 +1,24 @@
 import hashlib
 import html
+import json
 import logging
 import re
 import secrets
 import tempfile
 import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
+from threading import Lock
 from typing import Any
 from urllib.parse import parse_qs
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pydantic import BaseModel
 
+from sentinel.analyze_pr import analyze_public_pr, parse_github_pr_url
 from sentinel.config import get_settings
 from sentinel.database import (
     Review,
@@ -63,6 +69,79 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="SWE-Sentinel", version="0.1.0", description="GitHub PR test synthesis and secure patch review",
               lifespan=lifespan)
+
+
+class AnalyzeRequest(BaseModel):
+    pr_url: str
+
+
+_analysis_jobs: dict[str, dict[str, Any]] = {}
+_analysis_jobs_lock = Lock()
+_analysis_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="sentinel-readonly-analysis")
+
+
+def _update_analysis_job(job_id: str, **updates: Any) -> None:
+    with _analysis_jobs_lock:
+        job = _analysis_jobs.get(job_id)
+        if job is None:
+            return
+        job.update(updates)
+        if updates.get("stage"):
+            job["progress"].append(updates["stage"])
+
+
+def _analysis_error_message(exc: Exception) -> str:
+    message = redact_secrets(str(exc))
+    lowered = message.lower()
+    if "429" in lowered or "rate limit" in lowered or "api rate limit exceeded" in lowered:
+        return f"GitHub rate limit reached. Try again later. Details: {message}"
+    if "docker" in lowered or "sandbox" in lowered or "container" in lowered:
+        return f"Docker verification failed. Check that Docker Desktop is running and the sandbox image is available. Details: {message}"
+    return message or exc.__class__.__name__
+
+
+def _run_read_only_analysis(job_id: str, owner: str, repo: str, number: int, pr_url: str) -> None:
+    _update_analysis_job(job_id, status="running", stage="Starting read-only analysis")
+    try:
+        json_path, _ = analyze_public_pr(
+            owner, repo, number,
+            progress_callback=lambda stage: _update_analysis_job(job_id, status="running", stage=stage),
+        )
+        report = json.loads(json_path.read_text(encoding="utf-8"))
+        _update_analysis_job(job_id, status="completed", stage="Analysis completed", pr_url=pr_url, report=report)
+    except Exception as exc:
+        _update_analysis_job(job_id, status="failed", stage="Analysis failed", error=_analysis_error_message(exc))
+
+
+@app.post("/api/analyze", status_code=202)
+def start_read_only_analysis(payload: AnalyzeRequest) -> dict[str, str]:
+    try:
+        owner, repo, number = parse_github_pr_url(payload.pr_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    job_id = uuid.uuid4().hex
+    with _analysis_jobs_lock:
+        _analysis_jobs[job_id] = {
+            "job_id": job_id,
+            "pr_url": payload.pr_url.strip(),
+            "status": "queued",
+            "stage": "Queued for analysis",
+            "progress": ["Queued for analysis"],
+            "report": None,
+            "error": None,
+        }
+    _analysis_executor.submit(_run_read_only_analysis, job_id, owner, repo, number, payload.pr_url.strip())
+    return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/api/analyze/{job_id}")
+def read_only_analysis_status(job_id: str) -> dict[str, Any]:
+    with _analysis_jobs_lock:
+        job = _analysis_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Analysis job not found")
+        return {**job, "progress": list(job["progress"])}
 
 
 @app.get("/", response_class=HTMLResponse)

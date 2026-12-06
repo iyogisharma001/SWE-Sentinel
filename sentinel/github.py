@@ -66,6 +66,10 @@ class GitHubClient:
                 response.raise_for_status()
                 return response
         except httpx.HTTPError as exc:
+            response = getattr(exc, "response", None)
+            if response is not None:
+                detail = f"HTTP {response.status_code}: {response.text[:300]}"
+                raise GitHubError(f"GitHub API request failed: {detail}") from exc
             raise GitHubError(f"GitHub API request failed: {exc}") from exc
 
     def create_check(self, owner: str, repo: str, sha: str, name: str = "SWE-Sentinel") -> int | None:
