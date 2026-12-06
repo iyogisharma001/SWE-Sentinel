@@ -278,7 +278,9 @@ class SentinelWorkflow:
                                              classification=classification,
                                              harness_fixes_applied=head.get("harness_fixes_applied", []),
                                              test_repair_attempts=head.get("test_repair_attempts", 0),
-                                             detail=trace[-2000:] if classification.startswith("BAD_") else "").model_dump())
+                                             detail=trace[-2000:] if classification.startswith("BAD_") else "",
+                                             base_output=base.get("output", ""),
+                                             head_output=head.get("output", "")).model_dump())
                 base_outputs.append(f"[BASE TEST {index}] exit={base_code}\n{base.get('output', '')}")
             regression_count = sum(item["classification"] == "REGRESSION" for item in evidence)
             detected = regression_count > 0

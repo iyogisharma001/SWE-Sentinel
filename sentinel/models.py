@@ -41,6 +41,8 @@ class TestEvidence(BaseModel):
     harness_fixes_applied: list[str] = Field(default_factory=list)
     test_repair_attempts: int = 0
     detail: str = ""
+    base_output: str = ""
+    head_output: str = ""
 
 
 class CandidatePatch(BaseModel):
