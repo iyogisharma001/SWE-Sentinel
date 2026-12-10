@@ -19,6 +19,8 @@ services:
       SANDBOX_IMAGE: swe-sentinel-sandbox:latest
       SANDBOX_SOURCE_MODE: archive
       SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-}
+      SANDBOX_REQUIRE_HARDENED_RUNTIME: ${SANDBOX_REQUIRE_HARDENED_RUNTIME:-true}
+      SANDBOX_SETUP_COMMAND: ${SANDBOX_SETUP_COMMAND:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
       DATABASE_URL: postgresql+psycopg://sentinel:${DB_PASSWORD:?set DB_PASSWORD}@db:5432/sentinel
       REDIS_URL: redis://redis:6379/0

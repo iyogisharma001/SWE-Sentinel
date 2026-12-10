@@ -61,6 +61,32 @@ def test_post_analyze_rejects_non_github_or_non_pr_urls():
     assert "public GitHub PR URL" in response.json()["detail"]
 
 
+def test_dashboard_and_health_endpoints_are_available():
+    with TestClient(main.app) as client:
+        page = client.get("/")
+        health = client.get("/health")
+
+    assert page.status_code == 200
+    assert "Inspect a pull request" in page.text
+    assert "LIVE READ-ONLY RUN" in page.text
+    assert health.json() == {"status": "ok", "service": "swe-sentinel"}
+
+
+def test_readiness_endpoint_reports_database_and_queue_state(monkeypatch):
+    monkeypatch.setattr(main, "database_ready", lambda: False)
+    with TestClient(main.app) as client:
+        unavailable = client.get("/ready")
+    assert unavailable.status_code == 503
+    assert unavailable.json()["database"] == "unavailable"
+
+    monkeypatch.setattr(main, "database_ready", lambda: True)
+    monkeypatch.setattr(main.settings, "redis_url", "redis://localhost:6379/0")
+    with TestClient(main.app) as client:
+        ready = client.get("/ready")
+    assert ready.status_code == 200
+    assert ready.json() == {"status": "ready", "database": "ok", "queue": "redis"}
+
+
 def test_get_analyze_reports_clear_docker_failure(monkeypatch):
     def fail_analysis(*args, **kwargs):
         raise RuntimeError("Docker is unavailable: daemon is stopped")

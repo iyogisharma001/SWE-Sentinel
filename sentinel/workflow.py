@@ -178,12 +178,16 @@ class SentinelWorkflow:
                 generated_output.append(f"[GENERATED TEST {index}] exit={result['exit_code']}\n{result.get('output', '')}")
             failed = any(item["head_exit_code"] != 0 for item in head_test_results)
             code = 1 if failed else 0
+            dependency_setup_failed = any(
+                "[DEPENDENCY_SETUP_ERROR]" in item.get("output", "") for item in head_test_results
+            )
             test_errors_remain = any(is_test_error_output(item["head_exit_code"], item.get("output", ""))
                                      for item in head_test_results)
             with tracer("sentinel.workflow").start_as_current_span("sandbox.head") as span:
                 span.set_attribute("sandbox.exit_code", code)
                 span.set_attribute("sandbox.existing_suite_exit_code", suite["exit_code"])
-            failure = "none" if code == 0 else ("test_code_errors" if test_errors_remain else "generated_tests_failed")
+            failure = ("none" if code == 0 else "sandbox_unavailable" if dependency_setup_failed else
+                       "test_code_errors" if test_errors_remain else "generated_tests_failed")
             output = (f"[EXISTING SUITE] exit={suite['exit_code']}\n{suite.get('output', '')}\n\n" +
                       "\n\n".join(generated_output))
             updates = {"exit_code": code, "output": output, "failure_category": failure, "tests": tests,
@@ -196,7 +200,8 @@ class SentinelWorkflow:
                 updates["base_exit_code"] = state.get("base_exit_code")
                 updates["delta_detected"] = state.get("delta_detected")
             elif state.get("base_root"):
-                updates.update(self._verify_baseline({**state, "head_test_results": head_test_results, "output": output}))
+                updates.update(self._verify_baseline({**state, "tests": tests,
+                                                      "head_test_results": head_test_results, "output": output}))
             if test_errors_remain:
                 updates["failure_category"] = "test_code_errors"
             return updates
@@ -346,10 +351,14 @@ class SentinelWorkflow:
             initial["base_root"] = str(base_dir)
         state = self._build_graph().invoke(initial)
         status = state.get("status", "error")
+        failure_category = state.get("failure_category", "none")
+        if (self.agents.failure_category != "none" and
+                failure_category in {"none", "test_not_discriminative"}):
+            failure_category = self.agents.failure_category
         result = AnalysisResult(status=status, repository=f"{owner}/{repo}", pull_number=number, summary="",
                               findings=state.get("findings", []), tests=state.get("tests", []), patch=state.get("patch"),
                               attempts=state.get("attempts", 0), test_output=state.get("output", ""),
-                              failure_category=(self.agents.failure_category if state.get("failure_category", "none") == "none" else state["failure_category"]), model=self.settings.llm_model if self.settings.openai_api_key else "deterministic-fallback",
+                              failure_category=failure_category, model=self.settings.llm_model if self.settings.openai_api_key else "deterministic-fallback",
                               prompt_tokens=self.agents.prompt_tokens, completion_tokens=self.agents.completion_tokens,
                               estimated_cost_usd=self.agents.estimated_cost_usd if self.settings.openai_api_key else None,
                               duration_seconds=round(time.perf_counter() - started, 3), sandbox_image=state.get("sandbox_image_id", self.settings.sandbox_image),
@@ -427,6 +436,8 @@ def classify_generated_test(base_exit_code: int, head_exit_code: int, output: st
 
 
 def is_test_error_output(exit_code: int, output: str) -> bool:
+    if "[DEPENDENCY_SETUP_ERROR]" in output:
+        return False
     markers = ("NameError:", "ImportError", "ModuleNotFoundError", "SyntaxError", "ERROR collecting")
     return exit_code in {124, 125, 126} or any(marker in output for marker in markers)
 

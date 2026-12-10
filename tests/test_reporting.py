@@ -44,13 +44,15 @@ def test_report_shows_suite_separately_and_only_regressions_as_evidence():
 
 
 def test_generated_test_classification_marks_errors_bad():
-    from sentinel.workflow import classify_generated_test
+    from sentinel.workflow import classify_generated_test, is_test_error_output
 
     assert classify_generated_test(1, 0, "AssertionError: expected") == "REGRESSION"
     assert classify_generated_test(0, 0) == "CONTROL"
     assert classify_generated_test(0, 1, "AssertionError: expected") == "BAD_ASSERTION"
     assert classify_generated_test(124, 0) == "BAD_TEST_ERROR"
     assert classify_generated_test(1, 0, "ModuleNotFoundError") == "BAD_TEST_ERROR"
+    assert classify_generated_test(125, 0, "[DEPENDENCY_SETUP_ERROR] no wheel") == "BAD_TEST_ERROR"
+    assert not is_test_error_output(125, "[DEPENDENCY_SETUP_ERROR] no wheel")
 
 
 def test_report_says_zero_tests_qualified_as_evidence():
@@ -116,3 +118,59 @@ def test_original_head_and_base_are_compared_before_any_patch_retry(monkeypatch,
     assert updates["head_test_results"][0]["head_exit_code"] == 1
     assert updates["test_evidence"][0]["classification"] == "BAD_ASSERTION"
     assert updates["delta_detected"] is False
+
+
+def test_prepared_imports_are_used_for_immediate_base_comparison(tmp_path):
+    from pathlib import Path
+
+    from sentinel.config import Settings
+    from sentinel.models import GeneratedTest
+    from sentinel.workflow import SentinelWorkflow
+
+    head = tmp_path / "head"
+    base = tmp_path / "base"
+    head.mkdir()
+    base.mkdir()
+    (head / "calculator.py").write_text("def divide(a, b):\n    if b == 0:\n        raise ValueError()\n    return a / b\n")
+    (base / "calculator.py").write_text("def divide(a, b):\n    return a / b\n")
+    workflow = SentinelWorkflow(Settings(_env_file=None))
+    executed = []
+
+    def run(source_dir, tests, **kwargs):
+        content = tests[0]["content"] if tests else ""
+        executed.append((Path(source_dir), content))
+        if source_dir == base and tests:
+            return {"exit_code": 1, "output": "AssertionError: expected ValueError"}
+        return {"exit_code": 0, "output": "1 passed"}
+
+    workflow.sandbox.run = run
+    test = GeneratedTest(path="tests/test_generated.py", test_code=(
+        "def test_zero_divisor():\n    with pytest.raises(ValueError):\n        divide(10, 0)"), rationale="zero divisor")
+
+    result = workflow._run({
+        "root": str(head), "base_root": str(base), "number": 8, "tests": [test], "attempts": 0,
+        "context": {"files": [{"path": "calculator.py"}]},
+    })
+
+    base_test = next(content for source, content in executed if source == base)
+    assert "from calculator import divide" in base_test
+    assert "import pytest" in base_test
+    assert result["test_evidence"][0]["classification"] == "REGRESSION"
+
+
+def test_llm_request_failure_is_preserved_when_fallback_is_not_discriminative(tmp_path):
+    from sentinel.config import Settings
+    from sentinel.workflow import SentinelWorkflow
+
+    workflow = SentinelWorkflow(Settings(_env_file=None))
+    workflow.agents.failure_category = "llm_request_failure"
+
+    class FakeGraph:
+        @staticmethod
+        def invoke(state):
+            return {"status": "failed", "failure_category": "test_not_discriminative"}
+
+    workflow._build_graph = lambda: FakeGraph()
+    result = workflow.run("org", "repo", 1, "sha", "diff", tmp_path)
+
+    assert result.failure_category == "llm_request_failure"

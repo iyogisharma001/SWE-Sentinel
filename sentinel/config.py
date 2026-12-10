@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o-mini"
     llm_temperature: float = 0.0
     llm_thinking: str = "off"
+    llm_timeout_seconds: float = 240
     model_pricing_per_million: str = "{}"
     sandbox_image: str = "swe-sentinel-sandbox:latest"
     sandbox_timeout_seconds: int = 90
@@ -30,6 +31,8 @@ class Settings(BaseSettings):
     redis_url: str = ""
     otel_exporter_otlp_endpoint: str = ""
     sandbox_runtime: str = ""
+    sandbox_require_hardened_runtime: bool = False
+    sandbox_setup_command: str = ""
     sandbox_source_mode: str = "bind"
     work_dir: str = ".sentinel-work"
     allowed_test_commands: str = "python -m pytest -q,npm test -- --runInBand"

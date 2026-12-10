@@ -51,7 +51,17 @@ python -m sentinel
 - Readiness: `http://localhost:8000/ready`
 - Swagger docs: `http://localhost:8000/docs`
 
-The landing page contains a static preview; it does not display live analysis results. Live work is submitted through a signed GitHub webhook or run directly with the CLI below.
+The dashboard at `/` can submit a public pull request for a live, read-only analysis and displays its job progress and report. Its terminal illustration is sample content; only the report returned after submitting a PR is live evidence. Keep the service private or add authentication before exposing the dashboard publicly.
+
+### Dependency-aware sandbox setup
+
+The sandbox never gets network access. For projects with extra dependencies, build a reviewed image containing a wheelhouse and configure an operator-owned setup command. The setup command is tokenized and executed inside the same resource-limited, network-disabled sandbox as the tests; pull-request files cannot choose or override it. For Python, maintain a hash-pinned lock file and build the wheelhouse from reviewed binary wheels. Example `.env` setting:
+
+```dotenv
+SANDBOX_SETUP_COMMAND=python -m pip install --no-index --find-links=/opt/sentinel/wheelhouse --require-hashes --target=/workspace/.sentinel-deps -r requirements.lock
+```
+
+The selected sandbox image must contain `/opt/sentinel/wheelhouse`; the command adds `/workspace/.sentinel-deps` to `PYTHONPATH` for the test run. Dependency setup has the same wall-clock, memory, CPU, process, user, and network restrictions as test execution. A failed setup is reported as `BAD_TEST_ERROR` evidence with its own marker and is not treated as a model-repairable assertion failure. Keep dependency setup configuration under operator control and only use lock files and wheelhouses you have reviewed.
 
 ## Analyze one public pull request (read-only)
 
@@ -67,13 +77,17 @@ The API webhook also verifies `X-Hub-Signature-256` with HMAC-SHA256 and constan
 
 ## Run the local evaluation fixtures
 
-Build the sandbox image first, then run:
+For the Python fixture benchmark, build its smaller Python-only sandbox image, then run:
 
 ```powershell
+$env:SANDBOX_IMAGE = "swe-sentinel-evaluation:latest"
+docker build -t $env:SANDBOX_IMAGE -f Dockerfile.evaluation .
 python -m sentinel.evaluate
 ```
 
-The default cases are local base/head source fixtures; they do not fetch GitHub repositories. They include two simple fixes, one incomplete fix intended to exercise repair, one behavior-preserving refactor, and one comment-only change where no regression is expected. `--cases` selects a different JSON fixture list, `--models` selects comma-separated model IDs, and `--output-dir` selects the results folder.
+The normal `Dockerfile` remains the full Python and Node sandbox used for mixed-language repositories.
+
+The default corpus has 12 local base/head Python fixtures; it does not fetch GitHub repositories. Cases cover input validation, boundary and logic fixes, incomplete fixes, behavior-preserving refactors, and a no-op change. Each fixture has a reviewed `expected_regression` label. `--cases` selects a different JSON fixture list, `--models` selects comma-separated model IDs, and `--output-dir` selects the results folder.
 
 The command writes:
 
@@ -81,20 +95,20 @@ The command writes:
 - `results/results.md`
 - `results/results.json`
 
+The report includes case-level precision, recall, specificity, F1, generated-test error rate, evaluation errors, and model request failures, plus the confusion matrix and per-case evidence. These metrics describe only the selected fixture corpus. Fixture labels are annotations in `evals/cases.json`; have someone review them before treating them as ground truth. A small synthetic corpus is a development signal, not a claim of performance on arbitrary repositories. The fixture evaluator disables production patch-proposal retries because it measures test generation and verification; `--test-repair-attempts 0` measures first-pass test quality. Model calls use `LLM_TIMEOUT_SECONDS` (default 240) with SDK retries disabled.
+
 ## Results
 
-Verified for this follow-up on Python 3.13.4:
+Verified locally on Python 3.13.4:
 
 - Ruff: passed.
-- Pytest: 45 passed in 13.17 seconds.
-- Total test coverage: 61%.
-- Ollama `qwen3.5:4b` accepted `reasoning_effort: "none"`; a direct OpenAI-compatible request returned `OK` with no reasoning field.
+- Pytest: 68 passed in 12.14 seconds.
+- Total test coverage: 67.00%; CI enforces a 60% coverage floor.
+- The Python-only evaluation image was built and the Docker smoke test passed.
 
-Three read-only runs on `iyogisharma001/sentinel-demo` PR #1 completed using Ollama and Docker. Each generated five tests and reported 0 REGRESSION, 2 CONTROL, 3 BAD_TEST_ERROR, and 0 BAD_ASSERTION. Durations were 548.877, 622.099, and 537.058 seconds. Each BAD_TEST_ERROR test used two repair attempts but still failed on base with a `ModuleNotFoundError`; therefore 0 generated tests qualified as regression evidence in these runs. The reports are under `.sentinel-work/reports/pr1-final-run1-verified/`, `pr1-final-run2/`, and `pr1-final-run3/`.
+The first-pass evaluation on the local `qwen3.5:4b` model (test repairs and patch proposals disabled) covered all 12 synthetic fixtures and 32 generated tests. It detected 6 of 9 expected behavior changes, reported no false positives, and produced precision 100%, recall 66.7%, F1 80%, and an 18.8% bad-test rate. Three cases had LLM request failures, and one case hit a transient sandbox-unavailable result. These figures describe only this run and this small fixture corpus; they are not a claim of general performance. The ignored raw reports are in `results/resume-readiness/`.
 
-The five-fixture Ollama/Docker evaluation has not completed, so there are no fixture accuracy, regression-detection, or latency figures to report. An earlier attempt before the Ollama thinking-control update stalled while waiting for the local model response. Evaluation outputs are written incrementally under `results/` when the command completes cases.
-
-The CSV and Markdown table include the generated-test count, REGRESSION/CONTROL/BAD_TEST_ERROR/BAD_ASSERTION counts, elapsed duration, token count, and notes. Metric definitions are included in the Markdown report. Results are local artifacts and are ignored by Git.
+Earlier exploratory runs on `iyogisharma001/sentinel-demo` PR #1 generated tests that failed with missing dependencies and produced no regression evidence. Those results motivated the operator-controlled, offline dependency setup. The local benchmark is a development measurement, not independent ground truth, and model request failures remain visible as failures in its report.
 
 ### Evaluation metrics
 
@@ -106,6 +120,8 @@ The CSV and Markdown table include the generated-test count, REGRESSION/CONTROL/
 - **Duration:** wall-clock seconds for the case, including model and sandbox calls.
 - **Tokens:** prompt plus completion tokens reported by the configured model API. A zero means the provider did not return usage or the run failed before usage was available.
 - **Notes:** the workflow's short summary; JSON contains detailed output and per-test evidence.
+- **Case-level scores:** a case counts as detected if at least one generated test is classified REGRESSION. Precision, recall, specificity, and F1 compare that decision with the reviewed fixture label.
+- **Bad-test rate:** BAD_TEST_ERROR plus BAD_ASSERTION outcomes divided by generated tests; report `n/a` when the run generated no tests.
 
 ## Sandbox and repair behavior
 
@@ -127,9 +143,10 @@ python -m sentinel.sandbox_smoke
 
 - Tree-sitter context is limited to supported Python, JavaScript, and TypeScript files and changed-file slices; this is not a complete code property graph.
 - Generated tests are LLM suggestions. Results depend on the model, prompt, and dependency support, and passing tests do not prove correctness.
-- Target repository dependencies are not installed dynamically. Add a reviewed, pinned sandbox image for projects needing extra packages.
-- The evaluator's five fixtures are small demonstrations, not a statistically meaningful benchmark. No performance or accuracy claim is made from them until a real run completes.
+- Dependency setup is opt-in and controlled by the operator. Use a reviewed image, hash-pinned lock file, and offline wheelhouse; arbitrary dependency setup is not inferred from an untrusted pull request.
+- The evaluator's 12 fixtures are a development benchmark, not a statistically representative sample of real-world PRs. Do not claim general accuracy from fixture scores.
 - Public PR analysis requires network access from the host to GitHub and to the configured model endpoint. The test container itself has networking disabled.
+- Docker's controls are defense in depth, not a hardened VM boundary. Compose defaults to requiring an installed runtime such as gVisor (`runsc`) or Kata and fails closed if it is not configured. The local `.env.example` leaves the requirement off for development machines without that runtime. The compose worker still needs access to the Docker daemon, so deploy it on a dedicated, least-privilege host.
 - Static analysis checks are heuristic and should not replace a security review.
 
 ## Development checks
@@ -139,5 +156,7 @@ python -m ruff check .
 python -m pytest -q
 python -m pytest --cov=sentinel --cov-report=term-missing
 ```
+
+The project dashboard and CLI are useful for a live walkthrough: start the service, open `http://localhost:8000/`, submit a public PR URL, and inspect the base-versus-head evidence. The service needs a configured model endpoint and Docker image; the sandbox itself stays offline.
 
 GitHub Actions runs Ruff, pytest with coverage, and builds the application and sandbox Docker images.

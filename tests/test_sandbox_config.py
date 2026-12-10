@@ -3,7 +3,7 @@ from threading import Event
 import pytest
 
 from sentinel.config import Settings
-from sentinel.sandbox import DockerSandbox
+from sentinel.sandbox import DockerSandbox, SandboxError
 
 
 class FakeContainer:
@@ -92,3 +92,75 @@ def test_sandbox_timeout_kills_container(tmp_path, monkeypatch):
     assert result["exit_code"] == 124
     assert "timed out" in result["output"]
     assert container.killed
+
+
+def test_operator_setup_command_runs_inside_network_disabled_container(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_text("value = 1")
+    container = FakeContainer()
+    calls = []
+
+    def run(*args, **kwargs):
+        calls.append((args, kwargs))
+        return 0, b""
+
+    container.exec_run = run
+    client = FakeClient(container)
+    monkeypatch.setattr("sentinel.sandbox.docker.from_env", lambda **kwargs: client)
+    settings = Settings(_env_file=None, sandbox_setup_command="python -m pip --version")
+
+    result = DockerSandbox(settings).run(source, [])
+
+    assert result["exit_code"] == 0
+    assert len(calls) == 2
+    assert calls[0][0][0] == ["python", "-m", "pip", "--version"]
+    assert calls[0][1]["workdir"] == "/workspace"
+    assert "/workspace/src" in calls[0][1]["environment"]["PYTHONPATH"]
+    assert calls[1][0][0] == ["python", "-m", "pytest", "-q"]
+
+
+def test_dependency_setup_failure_is_reported_without_running_tests(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_text("value = 1")
+    container = FakeContainer()
+    calls = []
+
+    def run(*args, **kwargs):
+        calls.append(args)
+        return (1, b"No matching distribution found") if len(calls) == 1 else (0, b"should not run")
+
+    container.exec_run = run
+    client = FakeClient(container)
+    monkeypatch.setattr("sentinel.sandbox.docker.from_env", lambda **kwargs: client)
+    settings = Settings(_env_file=None, sandbox_setup_command="python install_deps.py")
+
+    result = DockerSandbox(settings).run(source, [])
+
+    assert result["exit_code"] == 125
+    assert "[DEPENDENCY_SETUP_ERROR]" in result["output"]
+    assert "No matching distribution" in result["output"]
+    assert len(calls) == 1
+
+
+def test_hardened_runtime_can_be_required_before_docker_access(tmp_path, monkeypatch):
+    settings = Settings(_env_file=None, sandbox_require_hardened_runtime=True)
+    monkeypatch.setattr("sentinel.sandbox.docker.from_env", lambda **kwargs: pytest.fail("must fail closed before Docker access"))
+
+    with pytest.raises(SandboxError, match="SANDBOX_RUNTIME"):
+        DockerSandbox(settings).run(tmp_path, [])
+
+
+def test_hardened_runtime_is_passed_to_docker(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_text("value = 1")
+    container = FakeContainer()
+    client = FakeClient(container)
+    monkeypatch.setattr("sentinel.sandbox.docker.from_env", lambda **kwargs: client)
+    settings = Settings(_env_file=None, sandbox_runtime="runsc", sandbox_require_hardened_runtime=True)
+
+    DockerSandbox(settings).run(source, [])
+
+    assert client.options["runtime"] == "runsc"

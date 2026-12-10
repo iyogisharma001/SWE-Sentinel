@@ -69,7 +69,14 @@ def changed_paths_from_diff(diff: str) -> list[str]:
 def deterministic_findings(diff: str, context: dict[str, Any]) -> list[Finding]:
     findings: list[Finding] = []
     import re
-    indicators = [("eval(", "high", "Dynamic code evaluation can execute untrusted input."), ("shell=True", "high", "Shell execution can expose command injection risks."), ("pickle.loads", "high", "Deserializing untrusted pickle data can execute code."), ("verify=False", "medium", "TLS certificate verification is disabled."), ("except:", "low", "A bare exception handler can hide failures."), (r"password\s*=\s*['\"]", "high", "A credential-like literal appears in the change.")]
+    indicators = [
+        (r"\beval\s*\(", "high", "Dynamic code evaluation can execute untrusted input."),
+        (r"\bshell\s*=\s*True\b", "high", "Shell execution can expose command injection risks."),
+        (r"\bpickle\.loads\s*\(", "high", "Deserializing untrusted pickle data can execute code."),
+        (r"\bverify\s*=\s*False\b", "medium", "TLS certificate verification is disabled."),
+        (r"\bexcept\s*:", "low", "A bare exception handler can hide failures."),
+        (r"\bpassword\s*=\s*['\"]", "high", "A credential-like literal appears in the change."),
+    ]
     for file in context.get("files", []):
         for pattern, severity, explanation in indicators:
             match = re.search(pattern, file["source"], re.IGNORECASE)

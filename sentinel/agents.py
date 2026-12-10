@@ -25,7 +25,7 @@ class AgentEngine:
             kwargs: dict[str, Any] = {"api_key": settings.openai_api_key}
             if settings.openai_base_url:
                 kwargs["base_url"] = settings.openai_base_url
-            self.client = OpenAI(**kwargs)
+            self.client = OpenAI(**kwargs, timeout=settings.llm_timeout_seconds, max_retries=0)
 
     def _tool_call(self, task: str, context: dict[str, Any], error: str = "") -> dict[str, Any] | None:
         if not self.client:
@@ -61,11 +61,14 @@ class AgentEngine:
                     )
                     span.set_attribute("llm.duration_ms", (time.perf_counter() - start) * 1000)
                     self._record_usage(response.usage, span)
-                calls = response.choices[0].message.tool_calls or []
+                message = response.choices[0].message
+                calls = message.tool_calls or []
                 raw = next((call.function.arguments for call in calls
                             if call.function.name == "submit_sentinel_artifacts"), "")
+                if not raw and message.content:
+                    raw = message.content
                 if not raw:
-                    raise ValueError("The model did not return the required artifact tool call.")
+                    raise ValueError("The model returned neither the artifact tool call nor a JSON response body.")
                 return AgentArtifacts.model_validate_json(extract_json(raw)).model_dump()
             except (json.JSONDecodeError, ValidationError, ValueError) as exc:
                 parse_error = str(exc)

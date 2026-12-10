@@ -5,7 +5,8 @@
     "path": "calculator.py",
     "requirement": "divide(a, b) returns the quotient for a nonzero divisor and raises ValueError when b is zero.",
     "base": "def divide(a, b):\n    return a / b\n",
-    "head": "def divide(a, b):\n    if b == 0:\n        raise ValueError('divisor must not be zero')\n    return a / b\n"
+    "head": "def divide(a, b):\n    if b == 0:\n        raise ValueError('divisor must not be zero')\n    return a / b\n",
+    "expected_regression": true
   },
   {
     "id": "empty-auth-subject-fix",
@@ -13,7 +14,8 @@
     "path": "claims.py",
     "requirement": "subject(payload) returns a non-empty trimmed subject string and raises ValueError for absent, blank, or non-string values.",
     "base": "def subject(payload):\n    return payload['sub'].strip()\n",
-    "head": "def subject(payload):\n    value = payload.get('sub')\n    if not isinstance(value, str) or not value.strip():\n        raise ValueError('subject is required')\n    return value.strip()\n"
+    "head": "def subject(payload):\n    value = payload.get('sub')\n    if not isinstance(value, str) or not value.strip():\n        raise ValueError('subject is required')\n    return value.strip()\n",
+    "expected_regression": true
   },
   {
     "id": "incomplete-trim-fix",
@@ -21,7 +23,8 @@
     "path": "names.py",
     "requirement": "normalize_name(value) trims leading and trailing whitespace and returns lowercase text.",
     "base": "def normalize_name(value):\n    return value\n",
-    "head": "def normalize_name(value):\n    return value.strip()\n"
+    "head": "def normalize_name(value):\n    return value.strip()\n",
+    "expected_regression": true
   },
   {
     "id": "price-calculation-refactor",
@@ -29,7 +32,8 @@
     "path": "pricing.py",
     "requirement": "discounted_price(price, percent) returns price after subtracting the percentage discount; preserve existing behavior.",
     "base": "def discounted_price(price, percent):\n    discount = price * percent / 100\n    return price - discount\n",
-    "head": "def discounted_price(price, percent):\n    return price * (1 - percent / 100)\n"
+    "head": "def discounted_price(price, percent):\n    return price * (1 - percent / 100)\n",
+    "expected_regression": false
   },
   {
     "id": "comment-only-no-regression",
@@ -37,6 +41,70 @@
     "path": "labels.py",
     "requirement": "The comment changed only. Keep label(value) behavior unchanged and do not report a regression for this change.",
     "base": "def label(value):\n    return str(value).strip()\n",
-    "head": "def label(value):\n    return str(value).strip()  # Keep the display label tidy.\n"
+    "head": "def label(value):\n    return str(value).strip()  # Keep the display label tidy.\n",
+    "expected_regression": false
+  },
+  {
+    "id": "reject-negative-age",
+    "kind": "input_validation_fix",
+    "expected_regression": true,
+    "path": "profiles.py",
+    "requirement": "parse_age(value) returns an integer age and raises ValueError for negative values.",
+    "base": "def parse_age(value):\n    return int(value)\n",
+    "head": "def parse_age(value):\n    age = int(value)\n    if age < 0:\n        raise ValueError('age cannot be negative')\n    return age\n"
+  },
+  {
+    "id": "clamp-lower-and-upper-bounds",
+    "kind": "boundary_fix",
+    "expected_regression": true,
+    "path": "limits.py",
+    "requirement": "clamp(value, low, high) returns value bounded inclusively by low and high.",
+    "base": "def clamp(value, low, high):\n    return min(value, high)\n",
+    "head": "def clamp(value, low, high):\n    return max(low, min(value, high))\n"
+  },
+  {
+    "id": "even-number-predicate",
+    "kind": "logic_fix",
+    "expected_regression": true,
+    "path": "parity.py",
+    "requirement": "is_even(value) returns True exactly for integers divisible by two.",
+    "base": "def is_even(value):\n    return value % 2 == 1\n",
+    "head": "def is_even(value):\n    return value % 2 == 0\n"
+  },
+  {
+    "id": "pagination-final-page",
+    "kind": "boundary_fix",
+    "expected_regression": true,
+    "path": "pagination.py",
+    "requirement": "next_page(current, total) returns None on the last page and otherwise returns current + 1.",
+    "base": "def next_page(current, total):\n    return current + 1\n",
+    "head": "def next_page(current, total):\n    if current >= total:\n        return None\n    return current + 1\n"
+  },
+  {
+    "id": "case-insensitive-image-extension",
+    "kind": "case_normalization_fix",
+    "expected_regression": true,
+    "path": "images.py",
+    "requirement": "is_jpeg(path) accepts .jpg and .jpeg extensions regardless of case.",
+    "base": "def is_jpeg(path):\n    return path.endswith(('.jpg', '.jpeg'))\n",
+    "head": "def is_jpeg(path):\n    return path.lower().endswith(('.jpg', '.jpeg'))\n"
+  },
+  {
+    "id": "display-name-refactor",
+    "kind": "refactor_no_behavior_change",
+    "expected_regression": false,
+    "path": "display.py",
+    "requirement": "format_name(first, last) joins first and last with one space, preserving existing behavior.",
+    "base": "def format_name(first, last):\n    return first + ' ' + last\n",
+    "head": "def format_name(first, last):\n    parts = [first, last]\n    return ' '.join(parts)\n"
+  },
+  {
+    "id": "empty-sequence-average",
+    "kind": "error-handling_fix",
+    "expected_regression": true,
+    "path": "statistics_util.py",
+    "requirement": "average(values) returns the arithmetic mean and returns None for an empty sequence.",
+    "base": "def average(values):\n    return sum(values) / len(values)\n",
+    "head": "def average(values):\n    if not values:\n        return None\n    return sum(values) / len(values)\n"
   }
 ]

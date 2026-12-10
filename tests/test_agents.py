@@ -37,6 +37,22 @@ def test_extract_json_strips_think_block_and_surrounding_text():
     assert json.loads(extract_json(raw))["patch"] is None
 
 
+def test_model_client_uses_configured_timeout_without_implicit_retries(monkeypatch):
+    import openai
+
+    captured = {}
+
+    def fake_openai(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(openai, "OpenAI", fake_openai)
+    AgentEngine(Settings(_env_file=None, openai_api_key="test-key", llm_timeout_seconds=37))
+
+    assert captured["timeout"] == 37
+    assert captured["max_retries"] == 0
+
+
 def test_test_synthesis_prompt_prefers_exception_types(monkeypatch):
     engine = AgentEngine(Settings(_env_file=None))
     observed = {}
@@ -143,6 +159,24 @@ def test_model_output_parse_failure_stops_after_one_retry():
     assert engine._tool_call("analyze", {}) is None
     assert len(completions.messages) == 2
     assert engine.failure_category == "llm_parse_failure"
+
+
+def test_model_json_body_is_accepted_when_tool_call_is_omitted():
+    raw = json.dumps({"findings": [], "tests": [{
+        "path": "tests/test_generated.py", "imports": [], "test_code": "def test_ok(): pass",
+        "rationale": "validates a JSON-body model response",
+    }], "patch": None})
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=None, content=raw))],
+        usage=SimpleNamespace(prompt_tokens=3, completion_tokens=7),
+    )
+    engine, completions = _engine([response])
+
+    result = engine._tool_call("synthesize", {})
+
+    assert result is not None
+    assert result["tests"][0]["rationale"] == "validates a JSON-body model response"
+    assert len(completions.messages) == 1
 
 
 def test_repair_attempts_are_hard_capped_at_three(monkeypatch):
