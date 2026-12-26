@@ -2,9 +2,13 @@
 
 [![CI](https://github.com/iyogisharma001/SWE-Sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/iyogisharma001/SWE-Sentinel/actions/workflows/ci.yml)
 
-SWE-Sentinel is a Python service and local CLI for reviewing pull-request changes. It uses Tree-sitter to build context from changed code, asks an OpenAI-compatible language model to suggest tests and findings, and runs generated tests in a disposable Docker container against the pull-request head and base revisions.
+A pull request can say it fixes a bug without any proof that a test would have caught that bug.
 
-Sentinel reports evidence; it does not decide whether a change is safe. A passing generated test is useful only when it fails on base and passes on head. Any proposed patch remains behind an explicit human review action.
+SWE-Sentinel is a Python service and local CLI that looks for that proof. It asks a language model to write tests for the changed code, then runs them in a disposable Docker container on the code before and after the pull request. A test counts as evidence only if it fails before the change and passes after it.
+
+In one run on real, merged bug-fix pull requests, Sentinel found this evidence in **7 of 9**, using a small local model (`qwen3.5:4b`) on CPU. This is a small sample and a single run, one of the 9 is my own demo pull request, and the model sees the tests written by the pull request's author, so the result does not show that the model would find the bugs unaided. See [Results](#results) for details.
+
+Sentinel reports evidence; it does not decide whether a change is safe. Any patch it proposes needs explicit human approval.
 
 ## Architecture
 
