@@ -28,21 +28,27 @@ def analyze_public_pr(owner: str, repo: str, number: int, output_dir: Path | Non
     pull = github.pull_request(owner, repo, number)
     head = pull["head"]
     base = pull["base"]
-    head_repo = head.get("repo")
-    if not head_repo:
-        raise RuntimeError("The pull request head repository is unavailable")
+    # A deleted fork leaves `head.repo` empty, but GitHub keeps PR head commits in the base repository.
+    head_repo = head.get("repo") or {"full_name": f"{owner}/{repo}"}
     head_owner, head_name = head_repo["full_name"].split("/", 1)
     head_sha, base_sha = head["sha"], base["sha"]
     diff = github.get_diff(owner, repo, number)
 
-    with tempfile.TemporaryDirectory(prefix="sentinel-readonly-head-") as head_tmp, \
-         tempfile.TemporaryDirectory(prefix="sentinel-readonly-base-") as base_tmp:
+    with (
+        tempfile.TemporaryDirectory(prefix="sentinel-readonly-head-") as head_tmp,
+        tempfile.TemporaryDirectory(prefix="sentinel-readonly-base-") as base_tmp,
+    ):
         head_dir, base_dir = Path(head_tmp), Path(base_tmp)
         github.download_source(head_owner, head_name, head_sha, head_dir)
         github.download_source(owner, repo, base_sha, base_dir)
-        requirements = f"Pull request title: {pull.get('title', '')}\n\nPull request description:\n{pull.get('body') or ''}"[:12_000]
-        result = SentinelWorkflow(settings).run(owner, repo, number, head_sha, diff, head_dir,
-                                               base_dir=base_dir, requirements=requirements)
+        requirements = (
+            f"Pull request title: {pull.get('title', '')}\n\nPull request description:\n{pull.get('body') or ''}"[
+                :12_000
+            ]
+        )
+        result = SentinelWorkflow(settings).run(
+            owner, repo, number, head_sha, diff, head_dir, base_dir=base_dir, requirements=requirements
+        )
 
     stem = re.sub(r"[^A-Za-z0-9_.-]+", "-", f"{owner}-{repo}-pr-{number}-{head_sha[:12]}")
     destination = output_dir or (Path(settings.work_dir) / "reports")
@@ -59,7 +65,10 @@ def analyze_public_pr(owner: str, repo: str, number: int, output_dir: Path | Non
         "analysis": result.model_dump(mode="json"),
     }
     json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-    markdown = f"# Read-only SWE-Sentinel report\n\n**PR:** [{pull.get('title', '')}]({pull['html_url']})  \n**Base:** `{base_sha}`  \n**Head:** `{head_sha}`\n\n" + report_markdown(result)
+    markdown = (
+        f"# Read-only SWE-Sentinel report\n\n**PR:** [{pull.get('title', '')}]({pull['html_url']})  \n"
+        f"**Base:** `{base_sha}`  \n**Head:** `{head_sha}`\n\n" + report_markdown(result)
+    )
     markdown_path.write_text(markdown, encoding="utf-8")
     return json_path, markdown_path
 

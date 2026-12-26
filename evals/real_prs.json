@@ -1,0 +1,11 @@
+[
+  {"repo": "iyogisharma001/sentinel-demo", "pr": 1, "expected": "regression", "note": "Reject missing or empty JWT subject"},
+  {"repo": "pytoolz/toolz", "pr": 635, "expected": "regression", "note": "interpose([]) raised StopIteration"},
+  {"repo": "mahmoud/boltons", "pr": 450, "expected": "regression", "note": "Bits.__getitem__ returned False for negative indexes (deleted fork)"},
+  {"repo": "mahmoud/boltons", "pr": 406, "expected": "regression", "note": "split_iter maxsplit=0 handling"},
+  {"repo": "mahmoud/boltons", "pr": 403, "expected": "regression", "note": "bytes2human rollover at exact powers of 1024"},
+  {"repo": "more-itertools/more-itertools", "pr": 1342, "expected": "regression", "note": "chunked_even did not validate the chunk size"},
+  {"repo": "more-itertools/more-itertools", "pr": 1311, "expected": "regression", "note": "all_unique ignored a falsey key"},
+  {"repo": "more-itertools/more-itertools", "pr": 1153, "expected": "regression", "note": "numeric_range.__reversed__ with empty ranges"},
+  {"repo": "more-itertools/more-itertools", "pr": 1082, "expected": "regression", "note": "product_index() with iterator input"}
+]

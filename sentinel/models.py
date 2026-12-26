@@ -9,6 +9,9 @@ class Finding(BaseModel):
     detail: str
     file: str | None = None
     line: int | None = None
+    # Code quoted from the new revision that shows the problem; findings without it are dropped.
+    evidence: str = ""
+    source: Literal["model", "heuristic"] = "model"
 
 
 class GeneratedTest(BaseModel):
@@ -17,6 +20,8 @@ class GeneratedTest(BaseModel):
     imports: list[str] = Field(default_factory=list)
     test_code: str = ""
     harness_fixes_applied: list[str] = Field(default_factory=list)
+    # "fallback" marks Sentinel's own import smoke test, used when the model returned no usable tests.
+    origin: Literal["model", "fallback"] = "model"
 
     @model_validator(mode="before")
     @classmethod
@@ -88,4 +93,3 @@ class AnalysisResult(BaseModel):
     bad_test_count: int = 0
     bad_test_error_count: int = 0
     bad_assertion_count: int = 0
-

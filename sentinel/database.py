@@ -47,8 +47,10 @@ class Review(Base):
 def _engine():
     url = get_settings().database_url
     if url.startswith("sqlite:///"):
-        Path(url.removeprefix("sqlite:///" )).parent.mkdir(parents=True, exist_ok=True)
-    return create_engine(url, pool_pre_ping=True, connect_args={"check_same_thread": False} if url.startswith("sqlite") else {})
+        Path(url.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
+    return create_engine(
+        url, pool_pre_ping=True, connect_args={"check_same_thread": False} if url.startswith("sqlite") else {}
+    )
 
 
 engine = _engine()
@@ -72,15 +74,36 @@ def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def enqueue_job(job_id: str, owner: str, repo: str, number: int, sha: str, installation_id: str = "", *, head_owner: str = "", head_repo: str = "", base_sha: str = "", requirements: str = "") -> bool:
+def enqueue_job(
+    job_id: str,
+    owner: str,
+    repo: str,
+    number: int,
+    sha: str,
+    installation_id: str = "",
+    *,
+    head_owner: str = "",
+    head_repo: str = "",
+    base_sha: str = "",
+    requirements: str = "",
+) -> bool:
     with SessionLocal() as session:
         job = session.get(Job, job_id)
         if job and job.status in {"queued", "running", "passed", "failed", "needs_review", "error"}:
             return False
         if not job:
-            job = Job(id=job_id, owner=owner, repo=repo, head_owner=head_owner, head_repo=head_repo,
-                      pull_number=number, head_sha=sha, base_sha=base_sha, requirements=requirements,
-                      installation_id=installation_id)
+            job = Job(
+                id=job_id,
+                owner=owner,
+                repo=repo,
+                head_owner=head_owner,
+                head_repo=head_repo,
+                pull_number=number,
+                head_sha=sha,
+                base_sha=base_sha,
+                requirements=requirements,
+                installation_id=installation_id,
+            )
             session.add(job)
         job.status = "queued"
         job.updated_at = datetime.now(UTC)
@@ -88,7 +111,13 @@ def enqueue_job(job_id: str, owner: str, repo: str, number: int, sha: str, insta
         return True
 
 
-def update_job(job_id: str, status: str, result: dict[str, Any] | None = None, check_run_id: int | None = None, failure_category: str = "") -> None:
+def update_job(
+    job_id: str,
+    status: str,
+    result: dict[str, Any] | None = None,
+    check_run_id: int | None = None,
+    failure_category: str = "",
+) -> None:
     with SessionLocal() as session:
         job = session.get(Job, job_id)
         if not job:
@@ -122,9 +151,17 @@ def get_review(token: str) -> tuple[Review, dict[str, Any]] | None:
         job = session.get(Job, review.job_id)
         if not job:
             return None
-        return review, {"owner": job.owner, "repo": job.repo, "head_owner": job.head_owner, "head_repo": job.head_repo,
-                        "number": job.pull_number, "sha": job.head_sha,
-                        "installation_id": job.installation_id, "patch": json.loads(review.patch_json), "applied_sha": review.applied_sha}
+        return review, {
+            "owner": job.owner,
+            "repo": job.repo,
+            "head_owner": job.head_owner,
+            "head_repo": job.head_repo,
+            "number": job.pull_number,
+            "sha": job.head_sha,
+            "installation_id": job.installation_id,
+            "patch": json.loads(review.patch_json),
+            "applied_sha": review.applied_sha,
+        }
 
 
 def mark_review_used(token: str, applied_sha: str = "") -> None:
@@ -160,6 +197,14 @@ def get_patch_for_job(job_id: str) -> tuple[Review, dict[str, Any]] | None:
         job = session.get(Job, job_id)
         if not review or not job or review.used:
             return None
-        return review, {"owner": job.owner, "repo": job.repo, "head_owner": job.head_owner, "head_repo": job.head_repo,
-                        "number": job.pull_number, "sha": job.head_sha,
-                        "installation_id": job.installation_id, "patch": json.loads(review.patch_json), "applied_sha": review.applied_sha}
+        return review, {
+            "owner": job.owner,
+            "repo": job.repo,
+            "head_owner": job.head_owner,
+            "head_repo": job.head_repo,
+            "number": job.pull_number,
+            "sha": job.head_sha,
+            "installation_id": job.installation_id,
+            "patch": json.loads(review.patch_json),
+            "applied_sha": review.applied_sha,
+        }
