@@ -1,5 +1,7 @@
 # SWE-Sentinel
 
+[![CI](https://github.com/iyogisharma001/SWE-Sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/iyogisharma001/SWE-Sentinel/actions/workflows/ci.yml)
+
 SWE-Sentinel is a Python service and local CLI for reviewing pull-request changes. It uses Tree-sitter to build context from changed code, asks an OpenAI-compatible language model to suggest tests and findings, and runs generated tests in a disposable Docker container against the pull-request head and base revisions.
 
 Sentinel reports evidence; it does not decide whether a change is safe. A passing generated test is useful only when it fails on base and passes on head. Any proposed patch remains behind an explicit human review action.
@@ -151,7 +153,7 @@ Other bugs fixed along the way: the heuristic security check crashed on the patt
 
 ### Code checks
 
-Python 3.13.4 on Windows 11: Ruff lint and format check pass, **89 tests pass**, and total coverage is **82%** (61% before the refactor).
+CI runs Ruff (lint and format check), the test suite with coverage, and the Docker builds for the application and sandbox images. Total test coverage was about **82%** on 26 December 2026, measured with Python 3.13.4 on Windows 11 (61% before the refactor).
 
 Local fixture evaluation (`python -m sentinel.evaluate`): not re-run after these changes.
 
