@@ -6,7 +6,7 @@ A pull request can say it fixes a bug without any proof that a test would have c
 
 SWE-Sentinel is a Python service and local CLI that looks for that proof. It asks a language model to write tests for the changed code, then runs them in a disposable Docker container on the code before and after the pull request. A test counts as evidence only if it fails before the change and passes after it.
 
-In one run on real, merged bug-fix pull requests, Sentinel found this evidence in **7 of 9**, using a small local model (`qwen3.5:4b`) on CPU. This is a small sample and a single run, one of the 9 is my own demo pull request, and the model sees the tests written by the pull request's author, so the result does not show that the model would find the bugs unaided. See [Results](#results) for details.
+In one run on real, merged bug-fix pull requests from toolz, boltons and more-itertools, Sentinel found this evidence in **6 of 8**, using a small local model (`qwen3.5:4b`) on CPU. This is a small sample and a single run, and the model sees the tests written by the pull request's author, so the result does not show that the model would find the bugs unaided. See [Results](#results) for details.
 
 Sentinel reports evidence; it does not decide whether a change is safe. Any patch it proposes needs explicit human approval.
 
@@ -81,7 +81,7 @@ The landing page contains a static preview; it does not display live analysis re
 With Ollama running and settings in `.env`, run:
 
 ```powershell
-python -m sentinel.analyze_pr --repo iyogisharma001/sentinel-demo --pr 1
+python -m sentinel.analyze_pr --repo pytoolz/toolz --pr 635
 ```
 
 This downloads the public PR metadata and source archives, runs the local workflow and sandbox, then writes JSON and Markdown reports under `.sentinel-work/reports/`. Pass `--output-dir .sentinel-work/my-reports` to choose another local folder. The CLI makes GitHub read requests only; it does not create comments, checks, reviews, commits, or merges.
@@ -106,7 +106,7 @@ The command writes:
 
 ## Evaluate on real bug-fix pull requests
 
-`evals/real_prs.json` lists merged bug-fix PRs from public, dependency-free Python libraries (toolz, boltons, more-itertools) plus the demo PR. Each is analyzed with the read-only pipeline above:
+`evals/real_prs.json` lists merged bug-fix PRs from public, dependency-free Python libraries (toolz, boltons, more-itertools). Each is analyzed with the read-only pipeline above:
 
 ```powershell
 python -m sentinel.evaluate_prs
@@ -122,11 +122,10 @@ Two caveats apply to these numbers. The model sees the whole PR diff, including 
 
 One run of `python -m sentinel.evaluate_prs` on 23 November 2026, using Ollama `qwen3.5:4b` on CPU (4,096-token context window) and the default Docker sandbox:
 
-**Regression evidence found in 7 of 9 merged bug-fix PRs.** Of the other two, the model returned no usable tests for one, and wrote only an incorrect test for the other.
+**Regression evidence found in 6 of 8 merged bug-fix PRs from toolz, boltons and more-itertools.** Of the other two, the model returned no usable tests for one, and wrote only an incorrect test for the other. The saved run also included a demo PR of mine, which is left out here because its repository no longer exists.
 
 | PR | Evidence | Model tests | REGRESSION | CONTROL | BAD_TEST_ERROR | BAD_ASSERTION | Duration (s) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| iyogisharma001/sentinel-demo#1 | yes | 5 | 4 | 1 | 0 | 0 | 348 |
 | pytoolz/toolz#635 | yes | 3 | 1 | 1 | 0 | 1 | 327 |
 | mahmoud/boltons#450 | yes | 1 | 1 | 0 | 0 | 0 | 287 |
 | mahmoud/boltons#406 | yes | 1 | 1 | 0 | 0 | 0 | 541 |
@@ -136,17 +135,17 @@ One run of `python -m sentinel.evaluate_prs` on 23 November 2026, using Ollama `
 | more-itertools/more-itertools#1153 | yes | 2 | 1 | 1 | 0 | 0 | 426 |
 | more-itertools/more-itertools#1082 | no | 1 | 0 | 0 | 0 | 1 | 884 |
 
-Across the 8 PRs where the model produced tests: 17 tests, 12 REGRESSION, 3 CONTROL, 0 BAD_TEST_ERROR (no import or syntax failures), and 2 BAD_ASSERTION, where the model's expected value was wrong. The median time per PR was 521 seconds on CPU. For `boltons#403` the model's reply could not be parsed after one retry, so Sentinel ran its fallback import smoke test; the report labels this `llm_parse_failure`, and the smoke test is not counted.
+Across the 7 PRs where the model produced tests: 12 tests, 8 REGRESSION, 2 CONTROL, 0 BAD_TEST_ERROR (no import or syntax failures), and 2 BAD_ASSERTION, where the model's expected value was wrong. The median time per PR, across all 8, was 531 seconds on CPU. For `boltons#403` the model's reply could not be parsed after one retry, so Sentinel ran its fallback import smoke test; the report labels this `llm_parse_failure`, and the smoke test is not counted.
 
 How to read these numbers:
 
-- **The sample is small.** 9 PRs from 4 repositories, chosen because they run with pytest alone. This shows the approach works on real code. It is not a benchmark.
+- **The sample is small.** 8 PRs from 3 repositories, chosen because they run with pytest alone. This shows the approach works on real code. It is not a benchmark.
 - **The model sees the PR's own tests.** Every PR here includes the author's test in its diff, and some generated tests closely follow it (for example `toolz#635`). The results show that Sentinel can produce and *verify* a test that proves a fix. They do not show that the model would find the bug unaided.
 - **One run, one model.** LLM output varies between runs.
 
 ### History: what had to be fixed to get here
 
-Before this round of fixes, three runs on the demo PR produced 0 REGRESSION each, and every real PR fell back to the import smoke test. The causes were bugs, not model quality:
+Before this round of fixes, three runs on the demo PR (its repository has since been deleted) produced 0 REGRESSION each, and every real PR fell back to the import smoke test. The causes were bugs, not model quality:
 
 1. **Import validation accepted imports that could not work** (`from auth.claims import ...` for `src/auth/claims.py`). These tests then failed in Docker with `ModuleNotFoundError`. Imports are now checked against what the sandbox can actually resolve, and the model is told the exact import paths.
 2. **The base revision ran the unrepaired test.** After a test was fixed for the head run, the original version without the fixes was what ran on base.
@@ -193,7 +192,7 @@ python -m sentinel.sandbox_smoke
 - Tree-sitter context is limited to supported Python, JavaScript, and TypeScript files and changed-file slices; this is not a complete code property graph.
 - Generated tests are LLM suggestions. Results depend on the model, prompt, and dependency support, and passing tests do not prove correctness.
 - Target repository dependencies are not installed dynamically. Add a reviewed, pinned sandbox image for projects needing extra packages.
-- The evaluations are small: five local fixtures and nine real PRs. They show the approach works on real code; they are not a statistically meaningful benchmark.
+- The evaluations are small: five local fixtures and eight real PRs. They show the approach works on real code; they are not a statistically meaningful benchmark.
 - Small local models have small context windows. Set `LLM_CONTEXT_TOKENS` to the window the model is actually served with (for Ollama, raise it with the `OLLAMA_CONTEXT_LENGTH` server setting) so prompts are trimmed to fit.
 - Public PR analysis requires network access from the host to GitHub and to the configured model endpoint. The test container itself has networking disabled.
 - Static analysis checks are heuristic and should not replace a security review.

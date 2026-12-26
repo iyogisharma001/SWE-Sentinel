@@ -1,5 +1,4 @@
 [
-  {"repo": "iyogisharma001/sentinel-demo", "pr": 1, "expected": "regression", "note": "Reject missing or empty JWT subject"},
   {"repo": "pytoolz/toolz", "pr": 635, "expected": "regression", "note": "interpose([]) raised StopIteration"},
   {"repo": "mahmoud/boltons", "pr": 450, "expected": "regression", "note": "Bits.__getitem__ returned False for negative indexes (deleted fork)"},
   {"repo": "mahmoud/boltons", "pr": 406, "expected": "regression", "note": "split_iter maxsplit=0 handling"},
