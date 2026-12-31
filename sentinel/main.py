@@ -125,7 +125,37 @@ def job_status(job_id: str) -> dict[str, Any]:
     }
 
 
-_CHECK_CONCLUSIONS = {"passed": "success", "failed": "failure", "needs_review": "neutral", "error": "failure"}
+# pytest exit codes that mean the project's own suite did not fail: 0 = passed, 5 = no tests collected.
+_SUITE_OK_EXIT_CODES = frozenset({0, 5})
+
+
+def check_outcome(result: Any) -> tuple[str, str]:
+    """Return the GitHub check (conclusion, title). Green requires a passing suite and regression evidence."""
+    if result.status == "error":
+        return "failure", "Error"
+    if result.status == "needs_review":
+        return "neutral", "Needs Review"
+    if result.status == "passed":
+        if result.existing_suite_exit_code not in _SUITE_OK_EXIT_CODES:
+            return "neutral", "Existing test suite did not pass"
+        if result.regression_count == 0:
+            return "neutral", "No regression evidence"
+        return "success", "Passed"
+    # "failed" is never red: a generated test that fails on head may simply be wrong.
+    category = result.failure_category
+    if category == "sandbox_unavailable":
+        return "neutral", "Sandbox unavailable"
+    if category == "no_tests_generated":
+        return "neutral", "No tests were generated"
+    if result.bad_assertion_count:
+        return "neutral", "Generated tests disagree with the PR"
+    if result.bad_test_error_count or category == "test_code_errors":
+        return "neutral", "Generated tests are broken"
+    if category == "generated_tests_failed":  # no base revision, so no per-test counts
+        return "neutral", "Generated tests disagree with the PR"
+    return "neutral", "Analysis inconclusive"
+
+
 _PR_ACTIONS = {"opened", "synchronize", "reopened", "ready_for_review"}
 
 
@@ -191,15 +221,8 @@ def _publish_result(
             save_review(token, job_id, result.patch.model_dump())
         review_url = f"{settings.public_base_url.rstrip('/')}/reviews/{token}"
     gh.comment(owner, repo, number, report_markdown(result, review_url))
-    gh.finish_check(
-        owner,
-        repo,
-        check_id,
-        _CHECK_CONCLUSIONS[result.status],
-        result.status.replace("_", " ").title(),
-        result.summary,
-        findings_to_check_annotations(result),
-    )
+    conclusion, title = check_outcome(result)
+    gh.finish_check(owner, repo, check_id, conclusion, title, result.summary, findings_to_check_annotations(result))
     if settings.enable_sarif_upload:
         try:
             gh.upload_sarif(owner, repo, sha, f"refs/pull/{number}/head", findings_to_sarif(result))
