@@ -245,3 +245,42 @@ def test_logged_reasons_are_redacted(caplog, monkeypatch):
 
     assert "bad reply: [REDACTED] and Bearer [REDACTED]" in caplog.text
     assert "test-key" not in caplog.text
+
+
+# --- an empty section can be a valid answer ---------------------------------------------------
+
+
+def test_no_findings_is_accepted_when_only_the_patch_is_invalid():
+    reply = _reply([], patch="a patch sent as text")
+    engine, completions = _engine([_response(reply), _response(reply)])
+
+    assert engine.analyze({}, "diff") == []
+    assert len(completions.messages) == 1
+    assert engine.failure_category == "none"
+
+
+def test_no_patch_is_accepted_when_only_a_finding_is_invalid():
+    reply = _reply([], findings=[{"severity": "blocker", "title": "t", "detail": "d"}])
+    engine, completions = _engine([_response(reply), _response(reply)])
+
+    assert engine.propose_patch({}, "diff", "error") is None
+    assert len(completions.messages) == 1
+    assert engine.failure_category == "none"
+
+
+def test_only_invalid_findings_still_retry_then_report_parse_failure():
+    reply = _reply([], findings=[{"severity": "blocker", "title": "t", "detail": "d"}])
+    engine, completions = _engine([_response(reply), _response(reply)])
+
+    assert engine.analyze({}, "diff") == []
+    assert len(completions.messages) == 2
+    assert engine.failure_category == "llm_parse_failure"
+
+
+def test_invalid_patch_still_retries_when_a_patch_is_wanted():
+    reply = _reply([], patch="a patch sent as text")
+    engine, completions = _engine([_response(reply), _response(reply)])
+
+    assert engine.propose_patch({}, "diff", "error") is None
+    assert len(completions.messages) == 2
+    assert engine.failure_category == "llm_parse_failure"

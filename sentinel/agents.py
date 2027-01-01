@@ -221,8 +221,9 @@ class AgentEngine:
     ) -> dict[str, Any] | None:
         """Ask for findings/tests/patch and keep the valid items.
 
-        Retries once with parser feedback if nothing valid is left in the `wanted` section and
-        something in the reply was rejected.
+        Retries once with parser feedback if the `wanted` section has nothing valid and was itself
+        rejected. No findings or no patch can be a real answer; tests are always needed, so for
+        them any rejected part of the reply is enough to retry.
         """
         if not self.client:
             return None
@@ -244,7 +245,9 @@ class AgentEngine:
                 if not raw:
                     raise ValueError("The model did not return the required artifact tool call.")
                 artifacts, problems = parse_artifacts(raw)
-                if problems and not getattr(artifacts, wanted):
+                # Every problem starts with the name of its section.
+                rejected = problems if wanted == "tests" else [item for item in problems if item.startswith(wanted)]
+                if rejected and not getattr(artifacts, wanted):
                     raise ValueError("; ".join(problems))
                 if problems:
                     self._log_problems("Kept the valid parts of a model reply", "; ".join(problems))
