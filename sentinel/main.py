@@ -1,7 +1,6 @@
 import hashlib
 import html
 import logging
-import re
 import secrets
 import tempfile
 import time
@@ -13,6 +12,7 @@ from urllib.parse import parse_qs
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
+from sentinel import redaction
 from sentinel.config import get_settings
 from sentinel.database import (
     Review,
@@ -41,16 +41,7 @@ log = logging.getLogger("swe_sentinel")
 
 def redact_secrets(message: str) -> str:
     """Remove configured credentials and common token formats before logging errors."""
-    for secret in (
-        settings.github_token,
-        settings.github_webhook_secret,
-        settings.openai_api_key,
-        settings.github_app_private_key,
-    ):
-        if secret:
-            message = message.replace(secret, "[REDACTED]")
-    message = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._~+/-]+", r"\1[REDACTED]", message)
-    return re.sub(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b", "[REDACTED]", message)
+    return redaction.redact_secrets(message, settings)
 
 
 @asynccontextmanager

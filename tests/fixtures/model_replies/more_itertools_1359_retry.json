@@ -1,0 +1,4 @@
+{
+  "findings": [],
+  "tests": "[{\"imports\": [\"from more_itertools.recipes import random_product\"], \"path\": \"test_regression_negative_repeat.py\", \"rationale\": \"Test that negative repeat values raise ValueError as per the fix.\", \"test_code\": \"import pytest\\n\\n\\ndef test_negative_repeat_raises_value_error():\\n    \\\"\\\"\\\"Test that negative repeat values raise ValueError.\\\"\\\"\\\"\\n    for repeat in (-1, -2):\\n        with pytest.raises(ValueError, match=\\\"repeat argument cannot be negative\\\"):\\n            random_product([1, 2], 'abc', repeat=repeat)\""
+}
