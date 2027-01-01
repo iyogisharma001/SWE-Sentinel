@@ -5,17 +5,21 @@ Without an API key the engine falls back to deterministic smoke tests for demos.
 """
 
 import json
+import logging
 import re
 import time
 from typing import Any
 from urllib.parse import urlsplit
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from sentinel.config import Settings
 from sentinel.models import AgentArtifacts, CandidatePatch, CorrectedTest, Finding, GeneratedTest
 from sentinel.observability import tracer
+from sentinel.redaction import redact_secrets
 from sentinel.test_harness import module_for_path
+
+log = logging.getLogger("swe_sentinel.agents")
 
 # --- prompts -----------------------------------------------------------------------------
 
@@ -212,8 +216,14 @@ class AgentEngine:
         calls = response.choices[0].message.tool_calls or []
         return next((call.function.arguments for call in calls if call.function.name == tool_name), "")
 
-    def _tool_call(self, task: str, context: dict[str, Any], error: str = "") -> dict[str, Any] | None:
-        """Ask for findings/tests/patch; retry once with parser feedback if the JSON is invalid."""
+    def _tool_call(
+        self, task: str, context: dict[str, Any], error: str = "", wanted: str = "tests"
+    ) -> dict[str, Any] | None:
+        """Ask for findings/tests/patch and keep the valid items.
+
+        Retries once with parser feedback if nothing valid is left in the `wanted` section and
+        something in the reply was rejected.
+        """
         if not self.client:
             return None
         parse_error = ""
@@ -233,9 +243,15 @@ class AgentEngine:
                 )
                 if not raw:
                     raise ValueError("The model did not return the required artifact tool call.")
-                return AgentArtifacts.model_validate_json(extract_json(raw)).model_dump()
-            except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+                artifacts, problems = parse_artifacts(raw)
+                if problems and not getattr(artifacts, wanted):
+                    raise ValueError("; ".join(problems))
+                if problems:
+                    self._log_problems("Kept the valid parts of a model reply", "; ".join(problems))
+                return artifacts.model_dump()
+            except ValueError as exc:
                 parse_error = str(exc)
+                self._log_problems("Rejected a model reply", parse_error)
                 if attempt == 1:
                     self.failure_category = "llm_parse_failure"
                     return None
@@ -243,6 +259,9 @@ class AgentEngine:
                 self.failure_category = "llm_request_failure"
                 return None
         return None
+
+    def _log_problems(self, message: str, problems: str) -> None:
+        log.warning("%s: %s", message, redact_secrets(problems, self.settings))
 
     def _record_usage(self, usage: Any, span: Any) -> None:
         if not usage:
@@ -302,7 +321,9 @@ class AgentEngine:
             return None
 
     def analyze(self, context: dict[str, Any], diff: str, requirements: str = "") -> list[Finding]:
-        result = self._tool_call(ANALYZE_TASK, self._payload(ANALYZE_TASK, context, diff, requirements))
+        result = self._tool_call(
+            ANALYZE_TASK, self._payload(ANALYZE_TASK, context, diff, requirements), wanted="findings"
+        )
         if result:
             try:
                 return [Finding.model_validate(item) for item in result.get("findings", [])]
@@ -328,7 +349,9 @@ class AgentEngine:
 
     def propose_patch(self, context: dict[str, Any], diff: str, error: str) -> CandidatePatch | None:
         error = _trim(error, self.prompt_budget_chars // 4)
-        result = self._tool_call(PATCH_TASK, self._payload(PATCH_TASK, context, diff, error=error), error)
+        result = self._tool_call(
+            PATCH_TASK, self._payload(PATCH_TASK, context, diff, error=error), error, wanted="patch"
+        )
         if not result or not result.get("patch"):
             return None
         patch = CandidatePatch.model_validate(result["patch"])
@@ -378,3 +401,95 @@ def extract_json(raw: str) -> str:
         if isinstance(value, dict):
             return json.dumps(value)
     raise ValueError("No complete JSON object was found in the model response.")
+
+
+# --- keeping the valid parts of a reply ----------------------------------------------------
+
+
+def parse_artifacts(raw: str) -> tuple[AgentArtifacts, list[str]]:
+    """Validate findings, tests and patch separately. Returns the valid items and what was wrong with the rest."""
+    reply = json.loads(extract_json(raw))
+    if not reply.keys() & AgentArtifacts.model_fields.keys():
+        # A cut-off reply can leave only an inner object, such as a single test.
+        raise ValueError("The reply has no findings, tests or patch.")
+    problems: list[str] = []
+    tests = reply.get("tests", [])
+    if isinstance(tests, str):
+        tests = _tests_from_text(tests, problems)
+    findings = _valid_items(Finding, "findings", reply.get("findings", []), problems)
+    valid_tests = _valid_items(GeneratedTest, "tests", tests, problems)
+    patch = None
+    if reply.get("patch") is not None:
+        patch = _validate(CandidatePatch, "patch", reply["patch"], problems)
+    return AgentArtifacts(findings=findings, tests=valid_tests, patch=patch), problems
+
+
+def _valid_items(model: type[BaseModel], name: str, items: Any, problems: list[str]) -> list[Any]:
+    if not isinstance(items, list):
+        problems.append(f"{name}: expected a list")
+        return []
+    valid = []
+    for index, value in enumerate(items):
+        item = _validate(model, f"{name}[{index}]", value, problems)
+        if isinstance(item, GeneratedTest) and not item.test_code.strip():
+            problems.append(f"{name}[{index}].test_code: is empty")
+        elif item is not None:
+            valid.append(item)
+    return valid
+
+
+def _validate(model: type[BaseModel], name: str, value: Any, problems: list[str]) -> Any:
+    try:
+        return model.model_validate(value)
+    except ValidationError as exc:
+        # Field and reason only: the rejected value is model text and must not reach the logs.
+        for error in exc.errors(include_url=False, include_context=False, include_input=False):
+            problems.append(f"{'.'.join([name, *map(str, error['loc'])])}: {error['msg']}")
+        return None
+
+
+def _tests_from_text(text: str, problems: list[str]) -> list[Any]:
+    """Decode a test list that was sent as JSON text. If it is cut off, keep the tests that are all there."""
+    text = text.strip()
+    if not text.startswith("["):
+        problems.append("tests: text is not a JSON list")
+        return []
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    decoder = json.JSONDecoder()
+    tests: list[Any] = []
+    rest = text[1:].lstrip()
+    while rest.startswith("{"):
+        try:
+            test, end = decoder.raw_decode(rest)
+        except json.JSONDecodeError:
+            test, end = _close_last_test(rest), len(rest)
+            if test is None:
+                problems.append(f"tests[{len(tests)}]: cut off or broken, dropped")
+                return tests
+        tests.append(test)
+        rest = rest[end:].lstrip(" \t\r\n,")
+    problems.append("tests: unexpected text in the list" if rest else "tests: added missing closing brackets")
+    return tests
+
+
+def _close_last_test(text: str) -> dict[str, Any] | None:
+    """Add only missing closing brackets, and only if all fields are there and no string is cut off."""
+    closing: list[str] = []
+    # Complete strings are removed first, so brackets inside code are not counted.
+    for character in re.sub(r'"(?:[^"\\]|\\.)*"', "", text):
+        if character == '"':
+            return None
+        if character in "{[":
+            closing.append("}" if character == "{" else "]")
+        elif character in "}]" and (not closing or closing.pop() != character):
+            return None
+    try:
+        test = json.loads(text + "".join(reversed(closing)))
+    except json.JSONDecodeError:
+        return None
+    # `content` is the legacy name for `test_code`; see GeneratedTest.
+    has_code = "test_code" in test or "content" in test
+    return test if has_code and {"path", "rationale", "imports"} <= test.keys() else None

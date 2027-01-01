@@ -1,0 +1,5 @@
+{
+  "findings": [],
+  "tests": "[{\"imports\": [\"from more_itertools import replace\", \"from more_itertools.more import _marker\"], \"path\": \"test_regression_empty_replace.py\", \"test_code\": \"def test_empty_iterable_predicate_true():\\n    \\\"\\\"\\\"Test that empty iterable with matching predicate yields nothing.\\\"\\\"\\\"\\n    # Empty iterable should yield nothing regardless of predicate\\n    actual = list(replace([], lambda *args: True, [9], window_size=2))\\n    assert actual == [], f\\\"Expected [], got {actual}\\\"\\n]\", \"rationale\": \"Tests verify the fix for replace() leaking a spurious padding value for empty iterables when window_size > 1. The tests check that no items are yielded and no predicate is called for an empty iterable with various window sizes.\"}",
+  "patch": {}
+}
